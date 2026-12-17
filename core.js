@@ -1,7 +1,7 @@
 (function () {
     'use strict';
 
-    console.log('🚀 [ACU 云端核心] 已成功加载，当前版本: v20.5');
+    console.log('🚀 [ACU 云端核心] 已成功加载，当前版本: v20.6 (适配龙血玄黄·数据库 2.1.6+)');
     
     const SCRIPT_ID = 'acu_visualizer_ui_v20_0_ai_overlay';
     
@@ -81,17 +81,15 @@
     const VIRTUAL_RELATIONSHIP_TAB = '🔗 人物关系'; // [新增] 虚拟标签名常量
 const EXCLUDED_NAMES = ['无', '无关系', '暂无', '未知', '空', 'N/A', 'NA', 'None', 'null', '-', '—', '/']; // [新增] 关系提取排除词
     const MAX_ACTION_BUTTONS = 6;  // 活动栏最大按钮数
-    const DEFAULT_ACTION_ORDER = ['acu-btn-save-global', 'acu-btn-collapse', 'acu-btn-force-update', 'acu-btn-settings']; // 刷新已移至备选池，强制更新已上架
+    const DEFAULT_ACTION_ORDER = ['acu-btn-refresh', 'acu-btn-collapse', 'acu-btn-force-update', 'acu-btn-settings']; // [升级] 已废除手动保存键(全员即时自动保存)，将回滚/刷新按钮上架至默认栏
     const MIN_PANEL_HEIGHT = 200;  // 面板最小高度
     const MAX_PANEL_HEIGHT = 1200; // 面板最大高度
 
-    // [新增] 全局定义功能按钮池
+    // [新增] 全局定义功能按钮池（已移除多余的 acu-btn-save-global 保存键）
     const ALL_ACTION_BUTTONS = [
-        {id: 'acu-btn-save-global', icon: 'fa-save', title: '保存所有修改'},
         {id: 'acu-btn-settings', icon: 'fa-cog', title: '全能设置'},
-        {id: 'acu-btn-refresh', icon: 'fa-sync-alt', title: '重新加载'},
-        
-        {id: 'acu-btn-collapse', icon: 'fa-chevron-down', title: '收起面板 (旧版)'},
+        {id: 'acu-btn-refresh', icon: 'fa-sync-alt', title: '回滚本回合修改 / 重新同步'},
+        {id: 'acu-btn-collapse', icon: 'fa-chevron-down', title: '收起面板'},
         {id: 'acu-btn-force-update', icon: 'fa-bolt', title: '手动触发后端更新'},
         {id: 'acu-btn-open-editor', icon: 'fa-table-columns', title: '打开内置编辑器'},
         // [新增] 数据库原生设置面板快捷入口
@@ -677,6 +675,7 @@ const EXCLUDED_NAMES = ['无', '无关系', '暂无', '未知', '空', 'N/A', 'N
 
     // --- 全局状态变量 ---
     let cachedRawData = null;
+    let roundBaselineMemory = null; // [优化] 本回合 AI 初始基准放内存，避免双份大 JSON 撑爆 localStorage 5MB 上限
     let hasUnsavedChanges = false;
     let tablePageStates = {};
     let tableSearchStates = {};
@@ -776,7 +775,11 @@ const EXCLUDED_NAMES = ['无', '无关系', '暂无', '未知', '空', 'N/A', 'N
                 // ----------------------------------------------------
 
                 cachedRawData = newData;
-                Store.set(STORAGE_KEY_ROUND_BASELINE, newData);
+                roundBaselineMemory = cloneTableData(newData);
+                roundBaselineMemory._contextId = ctxId;
+                // 新一轮 AI 填表到达后，清空上一回合的手动修改橙色高亮标记与待删除印章
+                if (window.acuModifiedSet) window.acuModifiedSet.clear();
+                savePendingDeletions({});
             }
 
             // 🛡️ 防闪烁护盾：如果是前端主动保存引起的数据回传，吸收数据但拦截重绘
@@ -793,9 +796,18 @@ const EXCLUDED_NAMES = ['无', '无关系', '暂无', '未知', '空', 'N/A', 'N
 
     
 
-    // --- [重构] 上下文指纹工具 ---
+    // --- [重构] 上下文指纹工具（接入数据库 getTableHistoryContext 感知数据隔离标识） ---
     const getCurrentContextFingerprint = () => {
         try {
+            const w = window.parent || window;
+            const api = w.AutoCardUpdaterAPI || window.AutoCardUpdaterAPI;
+            if (api && typeof api.getTableHistoryContext === 'function') {
+                const histCtx = api.getTableHistoryContext();
+                if (histCtx && histCtx.chatId) {
+                    const isoKey = String(histCtx.isolationKey || '').trim();
+                    return isoKey ? `${histCtx.chatId}__iso_${isoKey}` : String(histCtx.chatId);
+                }
+            }
             // 方式1: 酒馆标准 API
             if (typeof SillyTavern !== 'undefined' && SillyTavern.getCurrentChatId) {
                 return SillyTavern.getCurrentChatId();
@@ -836,15 +848,15 @@ const EXCLUDED_NAMES = ['无', '无关系', '暂无', '未知', '空', 'N/A', 'N
     };
 
     const FONTS = [
-        { id: 'default', name: '系统默认 (Modern)', val: `'Segoe UI', 'Microsoft YaHei', sans-serif` },
-        { id: 'hanchan', name: '寒蝉全圆体', val: `"寒蝉全圆体", sans-serif` },
-        { id: 'maple', name: 'Maple Mono (代码风)', val: `"Maple Mono NF CN", monospace` },
-        { id: 'huiwen', name: '汇文明朝体 (Huiwen)', val: `"Huiwen-mincho", serif` },
-        { id: 'cooper', name: 'Cooper正楷', val: `"CooperZhengKai", serif` },
-        { id: 'yffyt', name: 'YFFYT (艺术体)', val: `"YFFYT", sans-serif` },
-        { id: 'wenkai', name: '霞鹜文楷 (WenKai)', val: `"LXGW WenKai", serif` },
-        { id: 'notosans', name: '思源黑体 (Noto Sans)', val: `"Noto Sans CJK", sans-serif` },
-        { id: 'zhuque', name: '朱雀仿宋 (Zhuque)', val: `"Zhuque Fangsong (technical preview)", serif` }
+        { id: 'default', name: '系统默认 (Modern)', val: `'Segoe UI', 'Microsoft YaHei', sans-serif`, cssUrl: '' },
+        { id: 'hanchan', name: '寒蝉全圆体', val: `"寒蝉全圆体", sans-serif`, cssUrl: 'https://fontsapi.zeoseven.com/3/main/result.css' },
+        { id: 'maple', name: 'Maple Mono (代码风)', val: `"Maple Mono NF CN", monospace`, cssUrl: 'https://fontsapi.zeoseven.com/442/main/result.css' },
+        { id: 'huiwen', name: '汇文明朝体 (Huiwen)', val: `"Huiwen-mincho", serif`, cssUrl: 'https://fontsapi.zeoseven.com/256/main/result.css' },
+        { id: 'cooper', name: 'Cooper正楷', val: `"CooperZhengKai", serif`, cssUrl: 'https://fontsapi.zeoseven.com/482/main/result.css' },
+        { id: 'yffyt', name: 'YFFYT (艺术体)', val: `"YFFYT", sans-serif`, cssUrl: 'https://fontsapi.zeoseven.com/446/main/result.css' },
+        { id: 'wenkai', name: '霞鹜文楷 (WenKai)', val: `"LXGW WenKai", serif`, cssUrl: 'https://fontsapi.zeoseven.com/292/main/result.css' },
+        { id: 'notosans', name: '思源黑体 (Noto Sans)', val: `"Noto Sans CJK", sans-serif`, cssUrl: 'https://fontsapi.zeoseven.com/69/main/result.css' },
+        { id: 'zhuque', name: '朱雀仿宋 (Zhuque)', val: `"Zhuque Fangsong (technical preview)", serif`, cssUrl: 'https://fontsapi.zeoseven.com/7/main/result.css' }
     ];
 
     const THEMES = [
@@ -1185,28 +1197,40 @@ const EXCLUDED_NAMES = ['无', '无关系', '暂无', '未知', '空', 'N/A', 'N
     const getPinnedRelationCenter = () => Store.get('acu_rel_pinned_center_' + getCurrentContextFingerprint(), null);
     const savePinnedRelationCenter = (v) => Store.set('acu_rel_pinned_center_' + getCurrentContextFingerprint(), v);
 
-    // [新增] 整体编辑模态框
+    // [新增] 整体编辑模态框（支持隐藏物理列过滤 + 物理锁保护）
     const showCardEditModal = (row, headers, tableName, rowIndex, tableKey) => {
         const { $ } = getCore();
         const config = getConfig();
         let rawData = cachedRawData || getTableData() || loadSnapshot();
+
+        // 检查整行是否已被物理行锁锁定
+        const rowLockCheck = checkTableLockConflict(tableKey, rowIndex, null, 'row_edit');
+        if (rowLockCheck.locked) {
+            AcuToast.warning(rowLockCheck.reason);
+            return;
+        }
         
         let displayRow = row;
+        const sheetObj = rawData && rawData[tableKey] ? rawData[tableKey] : null;
         // 确保获取的是最新数据
-        if (rawData && rawData[tableKey] && rawData[tableKey]?.content?.[rowIndex + 1]) {
-            displayRow = rawData[tableKey]?.content?.[rowIndex + 1];
+        if (sheetObj && sheetObj.content?.[rowIndex + 1]) {
+            displayRow = sheetObj.content[rowIndex + 1];
         }
+        const hiddenColIndices = resolveSheetHiddenColIndices(sheetObj);
 
         const inputsHtml = displayRow.map((cell, idx) => {
-            if (idx === 0) return ''; // 跳过索引列
+            if (idx === 0 || hiddenColIndices.has(idx)) return ''; // 跳过 row_id 索引列与数据库隐藏物理列
             const headerName = headers[idx] || `列 ${idx}`;
             const val = cell || '';
+            const colLockCheck = checkTableLockConflict(tableKey, rowIndex, idx, 'cell');
+            const isColLocked = colLockCheck.locked;
+            const lockBadge = isColLocked ? ` <span style="color:#f39c12;font-size:11px;font-weight:normal;"><i class="fa-solid fa-lock"></i> 已物理锁定</span>` : '';
             // 自动高度的 textarea
             return `
                 <div class="acu-card-edit-field" style="margin-bottom: 10px;">
-                    <label style="display:block;font-size:12px;color:var(--acu-accent);font-weight:bold;margin-bottom:4px;">${escapeHtml(headerName)}</label>
-                    <textarea class="acu-card-edit-input" data-col="${idx}" spellcheck="false" rows="1" 
-                        style="width:100%;min-height:40px;max-height:500px;padding:10px;border:1px solid var(--acu-border);background-color:var(--acu-btn-bg) !important;color:var(--acu-text-main) !important;border-radius:6px;resize:none;font-size:14px;line-height:1.5;box-shadow:inset 0 1px 3px rgba(0,0,0,0.1);overflow-y:hidden;">${escapeHtml(val)}</textarea>
+                    <label style="display:block;font-size:12px;color:var(--acu-accent);font-weight:bold;margin-bottom:4px;">${escapeHtml(headerName)}${lockBadge}</label>
+                    <textarea class="acu-card-edit-input" data-col="${idx}" spellcheck="false" rows="1" ${isColLocked ? 'readonly disabled' : ''}
+                        style="width:100%;min-height:40px;max-height:500px;padding:10px;border:1px solid ${isColLocked ? '#f39c12' : 'var(--acu-border)'};background-color:var(--acu-btn-bg) !important;color:var(--acu-text-main) !important;border-radius:6px;resize:none;font-size:14px;line-height:1.5;box-shadow:inset 0 1px 3px rgba(0,0,0,0.1);overflow-y:hidden;${isColLocked ? 'opacity:0.65;cursor:not-allowed;' : ''}">${escapeHtml(val)}</textarea>
                 </div>`;
         }).join('');
 
@@ -1267,6 +1291,7 @@ const EXCLUDED_NAMES = ['无', '无关系', '暂无', '未知', '空', 'N/A', 'N
                 const updateData = {}; // 用于构建 API 需要的 {列名: 新值} 对象
                 
                 dialog.find('textarea').each(function () {
+                    if ($(this).prop('disabled') || $(this).prop('readonly')) return;
                     const colIdx = parseInt($(this).data('col'));
                     const newVal = $(this).val();
                     if (String(currentRow[colIdx]) !== String(newVal)) {
@@ -1282,33 +1307,22 @@ const EXCLUDED_NAMES = ['无', '无关系', '暂无', '未知', '空', 'N/A', 'N
                 });
                 
                 if (hasChanges) {
-                    let actOrd = Store.get(STORAGE_KEY_ACTION_ORDER);
-                    if (!actOrd || !Array.isArray(actOrd)) actOrd = DEFAULT_ACTION_ORDER;
-                    const isInstantMode = !actOrd.includes('acu-btn-save-global');
-                    
-                    if (isInstantMode) {
-                        // --- A. 即时模式：优先走细粒度 API，失败回退全量覆盖 ---
-                        dialog.find('#dlg-card-save').html('<i class="fa-solid fa-check"></i> 已保存');
-                        const _ctx = (Object.keys(updateData).length > 0) ? {
-                            type: 'row_edit',
-                            tableName: (rawData[tableKey]?.name) || tableKey,
-                            rowIndex: rowIndex,
-                            updateObj: updateData
-                        } : null;
-                        await saveDataToDatabase(rawData, false, true, _ctx);
-                        AcuToast.success('修改已保存');
-                    } else {
-                        // --- B. 暂存模式 ---
-                        if (!window.acuModifiedSet) window.acuModifiedSet = new Set();
-                        Object.keys(updateData).forEach(colName => {
-                            const cIdx = headers.indexOf(colName);
-                            window.acuModifiedSet.add(`${tableKey}-${rowIndex}-${cIdx}`);
-                        });
-                        hasUnsavedChanges = true;
-                        updateSaveButtonState();
-                        AcuToast.info('整行修改已暂存，请点击保存');
-                    }
-                    
+                    // 全员即时自动保存 + 记录手动修改集以保留橙色高亮（提醒用户可随时单格撤回）
+                    if (!window.acuModifiedSet) window.acuModifiedSet = new Set();
+                    Object.keys(updateData).forEach(colName => {
+                        const cIdx = headers.indexOf(colName);
+                        if (cIdx !== -1) window.acuModifiedSet.add(`${tableKey}-${rowIndex}-${cIdx}`);
+                    });
+                    dialog.find('#dlg-card-save').html('<i class="fa-solid fa-check"></i> 已保存');
+                    const _ctx = (Object.keys(updateData).length > 0) ? {
+                        type: 'row_edit',
+                        tableKey: tableKey,
+                        tableName: (rawData[tableKey]?.name) || tableKey,
+                        rowIndex: rowIndex,
+                        updateObj: updateData
+                    } : null;
+                    await saveDataToDatabase(rawData, false, false, _ctx);
+                    AcuToast.success('修改已自动保存');
                     renderInterface();
                 }
             }
@@ -1405,25 +1419,16 @@ const EXCLUDED_NAMES = ['无', '无关系', '暂无', '未知', '空', 'N/A', 'N
     const applyConfigStyles = (config) => {
         const { $ } = getCore();
         const $wrapper = $('.acu-wrapper');
-        const fontVal = FONTS.find(f => f.id === config.fontFamily)?.val || FONTS[0].val;
+        const fontObj = FONTS.find(f => f.id === config.fontFamily) || FONTS[0];
+        const fontVal = fontObj.val;
         
-        // [优化] 只有字体 ID 变化时才重写 Style 标签，避免闪烁
+        // [优化] 只有字体 ID 变化时才重写 Style 标签，且 1 对 1 仅按需加载当前选中的那 1 个字体 CSS（砍掉其余 8 个约 1.2MB 的冗余请求）
         const $styleTag = $('#acu-dynamic-font, #acu-dynamic-font-marker');
         const currentFontId = $styleTag.attr('data-font-id');
         
 if (currentFontId !== config.fontFamily) {
                 $styleTag.remove();
-                const fontImport = `
-                    @import url("https://fontsapi.zeoseven.com/3/main/result.css");
-                    @import url("https://fontsapi.zeoseven.com/442/main/result.css");
-                    @import url("https://fontsapi.zeoseven.com/256/main/result.css");
-                    @import url("https://fontsapi.zeoseven.com/482/main/result.css");
-                    @import url("https://fontsapi.zeoseven.com/446/main/result.css");
-                    @import url("https://fontsapi.zeoseven.com/570/main/result.css");
-                    @import url("https://fontsapi.zeoseven.com/292/main/result.css");
-                    @import url("https://fontsapi.zeoseven.com/69/main/result.css");
-                    @import url("https://fontsapi.zeoseven.com/7/main/result.css");
-                `;
+                const fontImport = fontObj.cssUrl ? `@import url("${fontObj.cssUrl}");` : '';
                 
                 const cssText = `
                     ${fontImport}
@@ -2149,6 +2154,242 @@ if (currentFontId !== config.fontFamily) {
         catch (e) { return JSON.parse(JSON.stringify(data)); } // 兜底：极旧环境
     };
 
+    // [新增] 解析数据库 V2 隐藏物理列 (sourceData.hiddenPhysicalColumns) 对应的列下标集合
+    const resolveSheetHiddenColIndices = (sheet) => {
+        const hiddenSet = new Set();
+        if (!sheet || !Array.isArray(sheet.content) || !Array.isArray(sheet.content[0])) return hiddenSet;
+        const rawHidden = sheet.sourceData?.hiddenPhysicalColumns;
+        if (!Array.isArray(rawHidden) || rawHidden.length === 0) return hiddenSet;
+        const hiddenNames = new Set(rawHidden.map(v => String(v ?? '').trim().toLowerCase()).filter(Boolean));
+        if (hiddenNames.size === 0) return hiddenSet;
+
+        const headers = sheet.content[0];
+        // 从 DDL 提取物理列名顺序（与 headers 下标对齐）
+        const ddl = String(sheet.sourceData?.ddl || '');
+        const ddlColNames = [];
+        const bodyMatch = ddl.match(/CREATE\s+TABLE\s+[^\s(]+\s*\(([\s\S]*)\)\s*;?/i);
+        if (bodyMatch && bodyMatch[1]) {
+            bodyMatch[1].split('\n').forEach(line => {
+                const clean = line.replace(/--.*$/, '').trim();
+                if (!clean || /^(?:PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE|CHECK|CONSTRAINT)\b/i.test(clean)) return;
+                const m = clean.match(/^["`[]?([A-Za-z_][A-Za-z0-9_]*)["`\]]?/);
+                if (m) ddlColNames.push(m[1].toLowerCase());
+            });
+        }
+        headers.forEach((h, idx) => {
+            if (idx === 0) return; // row_id 永不隐藏
+            const headerLower = String(h ?? '').trim().toLowerCase();
+            const sqlLower = (ddlColNames.length === headers.length && ddlColNames[idx]) ? ddlColNames[idx] : '';
+            if ((headerLower && hiddenNames.has(headerLower)) || (sqlLower && hiddenNames.has(sqlLower))) {
+                hiddenSet.add(idx);
+            }
+        });
+        return hiddenSet;
+    };
+
+    // [新增] 判断某列是否为混合算法召回的「召回标签 / recall_tags」列
+    const isRecallTagColumnHeader = (headerName) => {
+        const h = String(headerName ?? '').trim().toLowerCase();
+        return h === '召回标签' || h === 'recall_tags' || h === 'recall_tag';
+    };
+
+    // [新增] 渲染混合算法「召回标签」列的结构化胶囊徽章
+    const renderRecallTagPills = (rawStr, highlightMatchFn) => {
+        const str = String(rawStr ?? '').trim();
+        if (!str || !str.includes('|')) return null;
+        const segments = str.split('|').map(s => s.trim()).filter(Boolean);
+        if (segments.length < 2) return null;
+        const pills = segments.map(seg => {
+            const colonIdx = seg.search(/[:：]/);
+            if (colonIdx === -1) {
+                return `<span class="acu-badge acu-badge-neutral" style="margin:2px 4px 2px 0;">${highlightMatchFn(seg)}</span>`;
+            }
+            const k = seg.slice(0, colonIdx).trim();
+            const v = seg.slice(colonIdx + 1).trim();
+            let badgeClass = 'acu-badge-neutral';
+            if (k.includes('重要度')) {
+                if (/milestone|high/i.test(v)) badgeClass = 'acu-badge-green';
+            }
+            return `<span class="acu-badge ${badgeClass}" style="margin:2px 4px 2px 0; display:inline-flex; align-items:center; gap:3px;"><strong style="opacity:0.75;">${escapeHtml(k)}:</strong><span>${highlightMatchFn(v || '无')}</span></span>`;
+        }).join('');
+        return `<div class="acu-tag-container" style="display:flex; flex-wrap:wrap; gap:2px;">${pills}</div>`;
+    };
+
+    // [新增] 统一物理锁冲突检测（与数据库后端 findTableLockViolationForCrud_ACU 严格对齐）
+    const checkTableLockConflict = (tableKey, rowIdx, colIdx = null, mode = 'cell') => {
+        const api = getCore().getDB();
+        if (!api || typeof api.getTableLockState !== 'function' || !tableKey) {
+            return { locked: false, reason: '', lockState: null };
+        }
+        const lockState = api.getTableLockState(tableKey);
+        if (!lockState) return { locked: false, reason: '', lockState: null };
+        const rows = Array.isArray(lockState.rows) ? lockState.rows : [];
+        const cols = Array.isArray(lockState.cols) ? lockState.cols : [];
+        const cells = Array.isArray(lockState.cells) ? lockState.cells : [];
+
+        if (rows.includes(rowIdx)) {
+            return { locked: true, reason: '🔒 该行已被物理锁定，请先解锁整行再操作', lockState };
+        }
+        if (mode === 'delete') {
+            const hasLockedCellInRow = cells.some(c => String(c).startsWith(`${rowIdx}:`));
+            if (hasLockedCellInRow) {
+                return { locked: true, reason: '🔒 该行包含已物理锁定的单元格，不可删除整行（请先解锁对应单元格）', lockState };
+            }
+            return { locked: false, reason: '', lockState };
+        }
+        if (colIdx !== null && colIdx > 0) {
+            const lockCol = colIdx - 1;
+            if (cols.includes(lockCol)) {
+                return { locked: true, reason: '🔒 该列已被物理锁定，不可修改', lockState };
+            }
+            if (cells.includes(`${rowIdx}:${lockCol}`)) {
+                return { locked: true, reason: '🔒 该单元格已被物理锁定，请先在菜单中解除锁定再编辑', lockState };
+            }
+        }
+        return { locked: false, reason: '', lockState };
+    };
+
+    // [新增] SQLite DDL 感知的新行初始值生成器（彻底解决 insertRow({data:{}}) 在 NOT NULL / CHECK / UNIQUE 约束下必败的问题）
+    const buildValidInitialRowForSheet = (sheet) => {
+        const headers = Array.isArray(sheet?.content?.[0]) ? sheet.content[0] : [];
+        const existingRows = Array.isArray(sheet?.content) ? sheet.content.slice(1) : [];
+        const ddl = String(sheet?.sourceData?.ddl || '');
+
+        // 1. 检测单行表约束：CHECK(row_id = 1) 或 note 声明"有且仅有一行"
+        const isSingleRowDdl = /CHECK\s*\(\s*row_id\s*=\s*1\s*\)/i.test(ddl) || /有且仅有一行/.test(String(sheet?.sourceData?.note || ''));
+        if (isSingleRowDdl && existingRows.length >= 1) {
+            return { blockedSingleRow: true, dataObj: {}, rowArray: [] };
+        }
+
+        // 2. 预先计算纪要表下一个 AMXXXX 编码索引（防 UNIQUE 与 GLOB 'AM[0-9][0-9][0-9][0-9]' 冲突）
+        let maxAmNum = existingRows.length;
+        existingRows.forEach(r => {
+            if (!Array.isArray(r)) return;
+            r.forEach(cell => {
+                const m = /^AM(\d+)$/i.exec(String(cell ?? '').trim());
+                if (m) {
+                    const n = parseInt(m[1], 10);
+                    if (Number.isFinite(n) && n > maxAmNum) maxAmNum = n;
+                }
+            });
+        });
+        const nextAmCode = `AM${String(maxAmNum + 1).padStart(4, '0')}`;
+        const nextRowNum = existingRows.length + 1;
+        const uniqueSuffix = `${nextRowNum}_${Math.random().toString(36).slice(2, 5)}`;
+
+        // 3. 按行解析 DDL 列定义（映射中文表头或按列序对齐）
+        const ddlColSpecs = [];
+        const bodyMatch = ddl.match(/CREATE\s+TABLE\s+[^\s(]+\s*\(([\s\S]*)\)\s*;?/i);
+        if (bodyMatch && bodyMatch[1]) {
+            bodyMatch[1].split('\n').forEach(line => {
+                const trimmed = line.trim();
+                if (!trimmed) return;
+                const commentMatch = trimmed.match(/--\s*(.+?)\s*,?\s*$/);
+                const commentName = commentMatch ? commentMatch[1].trim() : '';
+                const defPart = trimmed.replace(/--.*$/, '').trim();
+                if (!defPart || /^(?:PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE|CHECK|CONSTRAINT)\b/i.test(defPart)) return;
+                const colMatch = defPart.match(/^["`[]?([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s+(.*)$/);
+                if (colMatch) {
+                    ddlColSpecs.push({
+                        sqlName: colMatch[1],
+                        def: colMatch[2],
+                        commentName
+                    });
+                }
+            });
+        }
+
+        const dataObj = {};
+        const rowArray = new Array(headers.length).fill('');
+        if (headers.length > 0) rowArray[0] = String(nextRowNum);
+
+        for (let cIdx = 1; cIdx < headers.length; cIdx++) {
+            const headerName = String(headers[cIdx] ?? '').trim();
+            if (!headerName) continue;
+
+            // 匹配对应的 DDL 列定义
+            let spec = ddlColSpecs.find(s => s.commentName === headerName);
+            if (!spec && ddlColSpecs.length === headers.length) {
+                spec = ddlColSpecs[cIdx];
+            }
+            const def = spec ? spec.def : '';
+            const sqlName = spec ? spec.sqlName : '';
+            let val = '待补充';
+
+            if (isRecallTagColumnHeader(headerName) || isRecallTagColumnHeader(sqlName)) {
+                val = '实体:待补充 | 概念:日常 | 重要度:normal | 伏笔:无';
+            } else if (/GLOB\s+'AM\[0-9\]\[0-9\]\[0-9\]\[0-9\]'/i.test(def) || /编码索引/.test(headerName)) {
+                val = nextAmCode;
+            } else if (/GLOB\s+'\*年\*月\*日\s+\*:\*'/i.test(def)) {
+                val = '1000年1月1日 00:00';
+            } else {
+                // 检查 CHECK(col IN ('A', 'B', ...))
+                const inMatch = def.match(/IN\s*\(\s*'([^']*)'/i);
+                // 检查 DEFAULT '...' 或 DEFAULT 数字
+                const defStrMatch = def.match(/DEFAULT\s+'([^']*)'/i);
+                const defNumMatch = def.match(/DEFAULT\s+(-?\d+(?:\.\d+)?)/i);
+                // 检查最小长度 CHECK(LENGTH(col) >= N)
+                const minLenMatch = def.match(/LENGTH\s*\([^)]+\)\s*>=\s*(\d+)/i);
+                // 检查最大长度 CHECK(LENGTH(col) <= N)
+                const maxLenMatch = def.match(/LENGTH\s*\([^)]+\)\s*<=\s*(\d+)/i);
+
+                if (inMatch) {
+                    val = inMatch[1];
+                } else if (defStrMatch) {
+                    val = defStrMatch[1];
+                } else if (defNumMatch) {
+                    val = Number(defNumMatch[1]);
+                } else if (/^(?:INTEGER|INT|REAL|NUMERIC|FLOAT|DOUBLE)\b/i.test(def)) {
+                    val = 0;
+                } else if (minLenMatch) {
+                    const minLen = parseInt(minLenMatch[1], 10) || 1;
+                    const baseFiller = '（手动新增记录，请点击编辑补充具体剧情内容与细节描述。）';
+                    val = baseFiller.repeat(Math.ceil(minLen / baseFiller.length)).slice(0, Math.max(minLen, 10));
+                } else if (/\bUNIQUE\b/i.test(def) || /姓名|名字|名称|标题|编号|索引/.test(headerName)) {
+                    val = `新增项_${uniqueSuffix}`;
+                }
+
+                if (typeof val === 'string' && maxLenMatch) {
+                    const maxLen = parseInt(maxLenMatch[1], 10);
+                    if (Number.isFinite(maxLen) && maxLen > 0 && val.length > maxLen) {
+                        val = val.slice(0, maxLen);
+                    }
+                }
+            }
+
+            dataObj[headerName] = val;
+            rowArray[cIdx] = String(val);
+        }
+
+        return { blockedSingleRow: false, dataObj, rowArray };
+    };
+
+    // [新增] 极速 32-bit FNV-1a 字符串哈希（修复原 JSON.stringify(rawData).length 因等字数修改如"否"->"是"、"50"->"60"不触发 Diff 高亮的 Bug）
+    const computeFastDataHash = (data) => {
+        if (!data) return 'empty';
+        const str = typeof data === 'string' ? data : JSON.stringify(data);
+        let hash = 2166136261;
+        const len = str.length;
+        // 超长字符串采用密集步进采样 + 全长混合，兼顾 O(1) 极速与 0 碰撞
+        const step = len > 16384 ? Math.floor(len / 8192) : 1;
+        for (let i = 0; i < len; i += step) {
+            hash ^= str.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+        }
+        return `${len}_${hash >>> 0}`;
+    };
+
+    // [新增] 实时探测数据库后端是否正在执行填表任务（结合公开只读接口 isTableFillInProgress 与本地锁）
+    const isBackendTableFilling = () => {
+        try {
+            const api = getCore().getDB();
+            if (api && typeof api.isTableFillInProgress === 'function' && api.isTableFillInProgress()) {
+                return true;
+            }
+        } catch (e) {}
+        return isWaitingForDbUpdate === true;
+    };
+
     const getTableData = (forceRefresh = false) => {
         if (!forceRefresh && cachedRawData) return cachedRawData;
         const api = getCore().getDB();
@@ -2182,14 +2423,27 @@ const saveDataToDatabase = async (tableData, skipRender = false, commitDeletes =
             }
         });
 
-        // 2. 处理删除
+        // 2. 处理删除（记录待删除快照供下方细粒度 deleteRow 使用，同时过滤已被锁定的行）
+        const stagedDeletionsSnapshot = {};
         if (commitDeletes) {
             const deletions = getPendingDeletions();
             Object.keys(deletions).forEach(key => {
                 if (dataToSave[key] && dataToSave[key].content) {
+                    const validDelIndices = [];
                     deletions[key].sort((a, b) => b - a).forEach(idx => {
-                        if (dataToSave[key].content[idx + 1]) dataToSave[key].content.splice(idx + 1, 1);
+                        const lockCheck = checkTableLockConflict(key, idx, null, 'delete');
+                        if (lockCheck.locked) {
+                            AcuToast.warning(lockCheck.reason);
+                            return;
+                        }
+                        if (dataToSave[key].content[idx + 1]) {
+                            dataToSave[key].content.splice(idx + 1, 1);
+                            validDelIndices.push(idx);
+                        }
                     });
+                    if (validDelIndices.length > 0) {
+                        stagedDeletionsSnapshot[key] = validDelIndices; // 已按从大到小排序
+                    }
                 }
             });
             savePendingDeletions({});
@@ -2204,49 +2458,163 @@ const saveDataToDatabase = async (tableData, skipRender = false, commitDeletes =
         // [优化] 让出主线程
         await yieldToMain();
 
-        // 3. 同步到后端 API
+        // 3. 同步到后端 API（若后端恰好正在执行 AI 自动填表，先礼让等待其当前批次提交完成，避免并发撞上后端写事务锁）
         const api = getCore().getDB();
+        if (api && typeof api.isTableFillInProgress === 'function' && api.isTableFillInProgress()) {
+            const waitStart = Date.now();
+            while (api.isTableFillInProgress() && (Date.now() - waitStart < 6000)) {
+                await new Promise(r => setTimeout(r, 250));
+            }
+        }
         let saveSuccessful = false;
+        let lockRejected = false;
 
-        // 细粒度 API 优先：options 对象形式 + skipNotify，从源头抑制回调回音重绘
+        // 细粒度 API 优先：options 对象形式 + skipNotify + awaitFrontendReadback: false（消除后端 800ms 固定回读等待）
         try {
             if (api && updateContext) {
                 let apiResult;
                 if (updateContext.type === 'cell_edit' && api.updateCell) {
-                    apiResult = await api.updateCell({
-                        tableName: updateContext.tableName,
-                        rowIndex: updateContext.rowIndex + 1, // 后端 content 索引：1=首行数据
-                        colIdentifier: updateContext.colIndex, // 后端三兼容：数字索引/中文列名/英文列名
-                        value: updateContext.newValue,
-                        skipNotify: true
-                    });
+                    if (updateContext.tableKey && checkTableLockConflict(updateContext.tableKey, updateContext.rowIndex, updateContext.colIndex, 'cell').locked) {
+                        lockRejected = true;
+                        apiResult = false;
+                    } else {
+                        apiResult = await api.updateCell({
+                            tableName: updateContext.tableName,
+                            rowIndex: updateContext.rowIndex + 1, // 后端 content 索引：1=首行数据
+                            colIdentifier: updateContext.colIndex, // 后端三兼容：数字索引/中文列名/英文列名
+                            value: updateContext.newValue,
+                            skipNotify: true,
+                            awaitFrontendReadback: false
+                        });
+                    }
                 } else if (updateContext.type === 'row_edit' && api.updateRow) {
-                    apiResult = await api.updateRow({
-                        tableName: updateContext.tableName,
-                        rowIndex: updateContext.rowIndex + 1,
-                        data: updateContext.updateObj,
-                        skipNotify: true
-                    });
+                    if (updateContext.tableKey && checkTableLockConflict(updateContext.tableKey, updateContext.rowIndex, null, 'row_edit').locked) {
+                        lockRejected = true;
+                        apiResult = false;
+                    } else {
+                        apiResult = await api.updateRow({
+                            tableName: updateContext.tableName,
+                            rowIndex: updateContext.rowIndex + 1,
+                            data: updateContext.updateObj,
+                            skipNotify: true,
+                            awaitFrontendReadback: false
+                        });
+                    }
                 } else if (updateContext.type === 'row_delete' && api.deleteRow) {
-                    apiResult = await api.deleteRow({
-                        tableName: updateContext.tableName,
-                        rowIndex: updateContext.rowIndex + 1,
-                        skipNotify: true
+                    if (updateContext.tableKey && checkTableLockConflict(updateContext.tableKey, updateContext.rowIndex, null, 'delete').locked) {
+                        lockRejected = true;
+                        apiResult = false;
+                    } else {
+                        apiResult = await api.deleteRow({
+                            tableName: updateContext.tableName,
+                            rowIndex: updateContext.rowIndex + 1,
+                            skipNotify: true,
+                            awaitFrontendReadback: false
+                        });
+                    }
+                } else if (updateContext.type === 'batch_staged' && api.updateRow && api.deleteRow) {
+                    // [新增] 暂存模式批量增量保存：若无本地暂存插行 (_isManualInsert)，优先按行走 updateRow + deleteRow 写入 V2 增量日志
+                    let hasManualInsertedRow = false;
+                    Object.keys(dataToSave).forEach(k => {
+                        if (!k.startsWith('sheet_')) return;
+                        const rows = dataToSave[k]?.content || [];
+                        for (let r = 1; r < rows.length; r++) {
+                            if (rows[r] && rows[r]._isManualInsert) {
+                                hasManualInsertedRow = true;
+                                delete rows[r]._isManualInsert;
+                            }
+                        }
                     });
+
+                    if (!hasManualInsertedRow) {
+                        let batchOk = true;
+                        const modSet = updateContext.modifiedSet || new Set();
+                        // 先按 (tableKey, rowIdx) 聚合所有未被删除行的单元格修改
+                        const rowUpdatesByTable = {};
+                        modSet.forEach(cellKey => {
+                            const parts = String(cellKey).split('-');
+                            if (parts.length < 3) return;
+                            const cIdx = parseInt(parts.pop(), 10);
+                            const rIdx = parseInt(parts.pop(), 10);
+                            const tKey = parts.join('-');
+                            if (isNaN(rIdx) || isNaN(cIdx) || !dataToSave[tKey]?.content) return;
+                            // 如果该行在本次已被删除，跳过 updateRow（注意：stagedDeletionsSnapshot 已经从 dataToSave.content splice 掉了）
+                            if (stagedDeletionsSnapshot[tKey] && stagedDeletionsSnapshot[tKey].includes(rIdx)) return;
+                            if (checkTableLockConflict(tKey, rIdx, cIdx, 'cell').locked) return;
+                            if (!rowUpdatesByTable[tKey]) rowUpdatesByTable[tKey] = {};
+                            if (!rowUpdatesByTable[tKey][rIdx]) rowUpdatesByTable[tKey][rIdx] = {};
+                            rowUpdatesByTable[tKey][rIdx][cIdx] = true;
+                        });
+
+                        // 注意：如果同一张表既有修改又有删除，由于 dataToSave 已经提前 splice 了删除行，
+                        // 直接按原 rIdx 索引读取 dataToSave 会发生行号偏移；因此仅当该表无删除行时走 updateRow，含删除+修改复合操作时交由下方原子 importTableAsJson 或纯 deleteRow 处理。
+                        const tablesWithDeletes = Object.keys(stagedDeletionsSnapshot);
+                        const tablesWithUpdates = Object.keys(rowUpdatesByTable);
+                        const hasOverlapTable = tablesWithUpdates.some(tKey => tablesWithDeletes.includes(tKey));
+
+                        if (!hasOverlapTable && (tablesWithUpdates.length > 0 || tablesWithDeletes.length > 0)) {
+                            for (const tKey of tablesWithUpdates) {
+                                const sheet = dataToSave[tKey];
+                                const headers = sheet.content[0] || [];
+                                const tName = sheet.name || tKey;
+                                for (const rIdxStr of Object.keys(rowUpdatesByTable[tKey])) {
+                                    const rIdx = parseInt(rIdxStr, 10);
+                                    const rowArr = sheet.content[rIdx + 1];
+                                    if (!rowArr) continue;
+                                    const patchObj = {};
+                                    Object.keys(rowUpdatesByTable[tKey][rIdx]).forEach(cIdxStr => {
+                                        const cIdx = parseInt(cIdxStr, 10);
+                                        const colName = headers[cIdx];
+                                        if (colName) patchObj[colName] = rowArr[cIdx];
+                                    });
+                                    if (Object.keys(patchObj).length > 0) {
+                                        const res = await api.updateRow({
+                                            tableName: tName,
+                                            rowIndex: rIdx + 1,
+                                            data: patchObj,
+                                            skipNotify: true,
+                                            awaitFrontendReadback: false
+                                        });
+                                        if (res === false) { batchOk = false; break; }
+                                    }
+                                }
+                                if (!batchOk) break;
+                            }
+
+                            if (batchOk) {
+                                for (const tKey of tablesWithDeletes) {
+                                    const sheet = dataToSave[tKey];
+                                    const tName = sheet.name || tKey;
+                                    // stagedDeletionsSnapshot[tKey] 已按从大到小排序，依次删除不会影响前面的行号
+                                    for (const delRowIdx of stagedDeletionsSnapshot[tKey]) {
+                                        const res = await api.deleteRow({
+                                            tableName: tName,
+                                            rowIndex: delRowIdx + 1,
+                                            skipNotify: true,
+                                            awaitFrontendReadback: false
+                                        });
+                                        if (res === false) { batchOk = false; break; }
+                                    }
+                                    if (!batchOk) break;
+                                }
+                            }
+                            if (batchOk) apiResult = true;
+                        }
+                    }
                 }
-                if (apiResult !== false) saveSuccessful = true;
+                if (apiResult !== undefined && apiResult !== false) saveSuccessful = true;
             }
         } catch (apiErr) {
             console.warn('[ACU-API] 细粒度 API 调用失败，回退全量覆盖:', apiErr);
         }
 
-        // 细粒度失败时回退全量覆盖
-        if (!saveSuccessful && api && api.importTableAsJson) {
+        // 细粒度失败（且非物理锁拦截）时回退全量覆盖
+        if (!saveSuccessful && !lockRejected && api && api.importTableAsJson) {
             const jsonStr = JSON.stringify(dataToSave);
             await yieldToMain(); // 序列化后让出主线程
             try {
-                // [适配] 新版后端 importTableAsJson 失败时返回 false（自身已弹 toastr），不能无条件标记成功
-                const importResult = await api.importTableAsJson(jsonStr);
+                // [适配] 新版后端 importTableAsJson 支持 awaitFrontendReadback: false，失败时返回 false
+                const importResult = await api.importTableAsJson(jsonStr, { awaitFrontendReadback: false });
                 saveSuccessful = (importResult !== false);
             } catch (bulkErr) {
                 console.warn('[ACU-API] 全量保存异常:', bulkErr);
@@ -2256,12 +2624,11 @@ const saveDataToDatabase = async (tableData, skipRender = false, commitDeletes =
         // [优化] 让出主线程
         await yieldToMain();
 
-        // 4. 更新本地状态（世界书刷新已由后端在 CRUD/import 成功路径内部完成，无需重复调用）
+        // 4. 更新本地状态（保留 window.acuModifiedSet 橙色高亮标记，让用户在当前回合知道哪些格子是自己改过的、随时可撤回）
         cachedRawData = dataToSave;
         saveSnapshot(dataToSave);
         hasUnsavedChanges = false;
         currentDiffMap = new Set();
-        if (window.acuModifiedSet) window.acuModifiedSet.clear();
 
         if (!skipRender) {
             window._acuMuteRenderUntil = 0; // 强制破盾，允许渲染
@@ -2290,6 +2657,7 @@ const saveDataToDatabase = async (tableData, skipRender = false, commitDeletes =
                     headers: sheet.content ? (sheet.content[0] || []) : [],
                     rows: sheet.content ? sheet.content.slice(1) : [],
                     updateConfig: sheet.updateConfig || {},
+                    hiddenColIndices: resolveSheetHiddenColIndices(sheet),
                     ...sheet
                 };
             }
@@ -2821,8 +3189,27 @@ const showSettingsModal = () => {
             const targetTpl = templates[selectedId];
             if (!targetTpl) return;
             const tplName = targetTpl.mate?.templateName || '未命名模板';
-            if (!confirm(`确定要将模板【${tplName}】注入到数据库中吗？\n\n⚠️ 确定后将覆盖当前聊天正在使用的模板！`)) return;
+            if (!confirm(`确定要将模板【${tplName}】注入到数据库中吗？\n\n⚠️ 确定后将应用到当前聊天正在使用的模板！`)) return;
             const api = getCore().getDB();
+            // [升级] 优先走新版 importTemplateFromData (scope: 'chat')，支持无损 schema 协调、自动补齐混合算法召回列且不污染全局模板库
+            if (api && typeof api.importTemplateFromData === 'function') {
+                AcuToast.info(`⚡ 正在注入模板到当前聊天...`);
+                try {
+                    const result = await api.importTemplateFromData(targetTpl, {
+                        scope: 'chat',
+                        presetName: tplName
+                    });
+                    if (result && result.success) {
+                        AcuToast.success(`✅ 注入成功！`);
+                        cachedRawData = null;
+                        renderInterface();
+                        return;
+                    }
+                    console.warn('[ACU] importTemplateFromData 未成功，尝试回退 initGameSession:', result?.message);
+                } catch (err) {
+                    console.warn('[ACU] importTemplateFromData 异常，回退 initGameSession:', err);
+                }
+            }
             if (api && typeof api.initGameSession === 'function') {
                 AcuToast.info(`⚡ 正在注入...`);
                 try {
@@ -3161,10 +3548,17 @@ relations.forEach(rel => {
         let charHeaders = null;
         let tableName = '';
 
-        // 1. 遍历所有表，寻找含有"姓名"的列，并匹配名字
-        for (const key in rawData) {
+        // 1. 遍历所有表，寻找含有"姓名"的列，并匹配名字（优先从主角信息/重要角色等核心人物主表提取完整档案）
+        let charSheet = null;
+        const candidateKeys = Object.keys(rawData).filter(k => k.startsWith('sheet_') && rawData[k]?.content?.length >= 2);
+        candidateKeys.sort((a, b) => {
+            const nameA = String(rawData[a]?.name || '');
+            const nameB = String(rawData[b]?.name || '');
+            const score = (n) => /重要角色|重要人物|主角信息|角色档案|人物表/.test(n) ? 2 : (/角色|人物|NPC/i.test(n) ? 1 : 0);
+            return score(nameB) - score(nameA);
+        });
+        for (const key of candidateKeys) {
             const sheet = rawData[key];
-            if (!sheet.content || sheet.content.length < 2) continue;
             const headers = sheet.content[0];
             // 嗅探名字列
             const nameIdx = headers.findIndex(h => /姓名|名字|人物名称|角色名|Name/i.test(h));
@@ -3175,6 +3569,7 @@ relations.forEach(rel => {
                     charRow = row;
                     charHeaders = headers;
                     tableName = sheet.name;
+                    charSheet = sheet;
                     break;
                 }
             }
@@ -3186,12 +3581,13 @@ relations.forEach(rel => {
             return;
         }
 
-        // 2. 构建漂亮的详情 HTML
+        // 2. 构建漂亮的详情 HTML（自动过滤隐藏物理列）
         const config = getConfig();
+        const hiddenCols = resolveSheetHiddenColIndices(charSheet);
         let detailsHtml = '';
         
         charHeaders.forEach((header, idx) => {
-            if (idx === 0) return; // 跳过索引列
+            if (idx === 0 || hiddenCols.has(idx)) return; // 跳过索引列与隐藏列
             const val = String(charRow[idx] || '').trim();
             if (!val || val === '无' || val === '未知' || val === '待定') return;
 
@@ -3717,9 +4113,10 @@ relations.forEach(rel => {
             };
 
             const physicsTick = () => {
-                // [终极修复] 使用 isConnected 完美穿透 Shadow DOM，准确判断画布存活状态
+                // [终极修复] 使用 isConnected 完美穿透 Shadow DOM，准确判断画布存活状态；画布被销毁时自动清理全局监听器与 ResizeObserver
                 if (!canvas.isConnected) {
                     isPhysicsRunning = false;
+                    cleanupCanvasResources();
                     return;
                 }
                 if (!isPhysicsRunning) return;
@@ -3839,11 +4236,19 @@ relations.forEach(rel => {
                 }
             };
 
-            const startPhysics = () => { if (!isPhysicsRunning) { isPhysicsRunning = true; physicsTick(); } };
-            startPhysics();
-
             // [修复] 生成唯一命名空间，防止同时存在多个画布时，全局事件被互相覆盖
             const uniqueNs = '.acu_rel_' + Math.random().toString(36).substring(2, 8);
+            const cleanupCanvasResources = () => {
+                isPhysicsRunning = false;
+                if (physicsRafId) cancelAnimationFrame(physicsRafId);
+                if (wrapperEl._acuResizeObserver) {
+                    wrapperEl._acuResizeObserver.disconnect();
+                    wrapperEl._acuResizeObserver = null;
+                }
+                $(window).off('mouseup' + uniqueNs).off('acu_theme_updated' + uniqueNs).off('acu_avatar_updated' + uniqueNs);
+            };
+            const startPhysics = () => { if (!isPhysicsRunning) { isPhysicsRunning = true; physicsTick(); } };
+            startPhysics();
 
             // [新增] 监听主题切换，瞬间更新 Canvas 内部配色字典并重绘
             $(window).off('acu_theme_updated' + uniqueNs).on('acu_theme_updated' + uniqueNs, () => {
@@ -4024,7 +4429,11 @@ relations.forEach(rel => {
                 }
             });
 
-            $(window).on('mouseup.acu_rel', () => {
+            $(window).off('mouseup' + uniqueNs).on('mouseup' + uniqueNs, () => {
+                if (!canvas.isConnected) {
+                    cleanupCanvasResources();
+                    return;
+                }
                 if (draggedNode) {
                     draggedNode.fixed = false;
                     if (!isDragMoved) {
@@ -4189,10 +4598,7 @@ relations.forEach(rel => {
 
             const $closeBtn = $wrapper.closest('.acu-data-display').find('.acu-close-btn');
             $closeBtn.off('click.acu_phys').on('click.acu_phys', () => {
-                isPhysicsRunning = false; cancelAnimationFrame(physicsRafId);
-                $(window).off('mouseup.acu_rel'); // 防内存泄漏
-                // [修复] 彻底清理专属的全局监听器，防止切换标签页时内存泄漏
-                $(window).off('acu_theme_updated' + uniqueNs).off('acu_avatar_updated' + uniqueNs);
+                cleanupCanvasResources();
                 if (typeof closePanel === 'function') closePanel();
             });
             
@@ -4545,8 +4951,9 @@ const bindOptionEvents = () => {
         // [性能优化] DOM MutationObserver 已彻底移除。
         // 现在全部依托酒馆的 TavernEvents (如 GENERATION_ENDED) 和内存校验精准控制。
         let rawData;
-        // 【核心修复】数据库后台更新期间，强行冻结使用内存中的旧数据（cachedRawData），绝对不读取残缺的实时数据
-        if ((hasUnsavedChanges || isWaitingForDbUpdate) && cachedRawData) {
+        // 【核心修复】数据库后台更新期间（含 isTableFillInProgress 实时探测），强行冻结使用内存中的旧数据（cachedRawData），绝对不读取残缺的实时数据
+        const isDbFillingNow = isBackendTableFilling();
+        if ((hasUnsavedChanges || isDbFillingNow) && cachedRawData) {
             rawData = cachedRawData;
 } else {
     rawData = getTableData();
@@ -4558,9 +4965,14 @@ const bindOptionEvents = () => {
             ? structuredClone(rawData) 
             : JSON.parse(JSON.stringify(rawData));
 
-        // [v8.7.1 修复] 兼容旧版快照 + 正确处理聊天切换
+        // [v8.7.1 修复] 兼容旧版快照 + 正确处理聊天切换 + 维护内存本回合初始基准 roundBaselineMemory
         const existingSnapshot = loadSnapshot();
         const currentCtx = getCurrentContextFingerprint();
+
+        if (!roundBaselineMemory || roundBaselineMemory._contextId !== currentCtx) {
+            roundBaselineMemory = cloneTableData(cachedRawData);
+            roundBaselineMemory._contextId = currentCtx;
+        }
 
         if (!existingSnapshot) {
             // 情况1：没有快照 → 保存新快照（首次加载建立基线）
@@ -4582,7 +4994,7 @@ const bindOptionEvents = () => {
         if ($('.acu-wrapper').length && $searchInput.is(':focus') ) {
             if (rawData) {
                 if (!isSaving) {
-                    const currentDataHash = JSON.stringify(rawData).length.toString();
+                    const currentDataHash = computeFastDataHash(rawData);
                     if (window._acuLastDiffHash !== currentDataHash || !currentDiffMap) {
                         currentDiffMap = generateDiffMap(rawData);
                         window._acuLastDiffHash = currentDataHash;
@@ -4637,12 +5049,12 @@ const bindOptionEvents = () => {
         // 彻底杜绝全局 DOM 销毁引起的闪烁与性能灾难
         const tables = processJsonData(rawData || {});
         
-        // [核心优化 1] 数据差异比对缓存 (降低 70% 的重绘计算卡顿)
+        // [核心优化 1] 数据差异比对缓存 (使用 FNV-1a 内容哈希替代原 length，解决等字数修改不触发蓝色高亮的 Bug)
         if (isSaving) {
             currentDiffMap = new Set();
             window._acuLastDiffHash = null;
         } else {
-            const currentDataHash = rawData ? JSON.stringify(rawData).length.toString() : 'empty';
+            const currentDataHash = computeFastDataHash(rawData);
             if (window._acuLastDiffHash !== currentDataHash || !currentDiffMap) {
                 currentDiffMap = generateDiffMap(rawData);
                 window._acuLastDiffHash = currentDataHash;
@@ -4789,7 +5201,13 @@ let finalGridCols = config.gridColumns;
             });
 
             let actionOrder = Store.get(STORAGE_KEY_ACTION_ORDER);
-            if (!actionOrder || !Array.isArray(actionOrder)) actionOrder = DEFAULT_ACTION_ORDER;
+            if (!actionOrder || !Array.isArray(actionOrder)) actionOrder = [...DEFAULT_ACTION_ORDER];
+            // [升级迁移] 自动将老用户缓存里的 acu-btn-save-global 无感迁移为 acu-btn-refresh
+            if (actionOrder.includes('acu-btn-save-global')) {
+                actionOrder = actionOrder.map(id => id === 'acu-btn-save-global' ? 'acu-btn-refresh' : id);
+                actionOrder = [...new Set(actionOrder)];
+                Store.set(STORAGE_KEY_ACTION_ORDER, actionOrder);
+            }
 
             // [新增] 强制保护逻辑：如果设置按钮丢了，强制加回来
             if (!actionOrder.includes('acu-btn-settings')) {
@@ -4824,7 +5242,10 @@ let finalGridCols = config.gridColumns;
                 actionOrder.forEach(btnId => {
                     const btnData = ALL_ACTION_BUTTONS.find(a => a.id === btnId);
                     if (btnData) {
-                        html += `<button class="acu-action-btn" id="${btnData.id}" title="${btnData.title}">${renderIcon(btnData.icon)}</button>`;
+                        const isFillingBtn = (btnData.id === 'acu-btn-force-update' && isDbFillingNow);
+                        const btnTitle = isFillingBtn ? '⏳ 数据库正在后台填表中...' : btnData.title;
+                        const btnIconHtml = isFillingBtn ? `<i class="fa-solid fa-spinner fa-spin" style="color:var(--acu-accent);"></i>` : renderIcon(btnData.icon);
+                        html += `<button class="acu-action-btn" id="${btnData.id}" title="${btnTitle}">${btnIconHtml}</button>`;
                     }
                 });
                 html += `</div>`;
@@ -5401,8 +5822,9 @@ const generateStatusBarHtml = (tables, config, optionHtml = '', optionPanelVisib
     const statusTables = findTables(ACU_REGEX.tStatus);
     statusTables.forEach(t => {
         if (!t.rows[0]) return;
+        const hiddenCols = t.hiddenColIndices || resolveSheetHiddenColIndices(t);
         t.headers.forEach((header, idx) => {
-            if (idx === 0 || !header || ACU_REGEX.cStatusSkip.test(header)) return;
+            if (idx === 0 || hiddenCols.has(idx) || !header || ACU_REGEX.cStatusSkip.test(header)) return;
             const val = safeStr(t.rows[0][idx]);
             if (!val || val === '无' || val === '未知' || val === '待定') return;
 
@@ -5768,17 +6190,18 @@ questCount++; // [修复] 补充统计待办的数量
             }
                 </style>
                 ${(() => {
+                    // 注意：location 与 time 在上方嗅探阶段已调用过一次 safeStr(escapeHtml)，此处直接输出，杜绝二次转义产生 &amp;
                     let html = `<div class="acu-rpg-loc-time">
                     <span class="acu-rpg-badge acu-loc-time-badge" title="${location}">
                         <i class="fa-solid fa-location-dot" style="color: #ff6b81; margin-right:6px; flex-shrink:0;"></i>
-                        <div class="acu-rpg-scroll-text"><div class="acu-smart-marquee">${safeStr(location)}</div></div>
+                        <div class="acu-rpg-scroll-text"><div class="acu-smart-marquee">${location}</div></div>
                     </span>`;
                     
                     if (time !== '未知时间') {
                         html += `
                         <span class="acu-rpg-badge acu-loc-time-badge" title="${time}">
                             <i class="fa-regular fa-clock" style="color: #7bed9f; margin-right:6px; flex-shrink:0;"></i>
-                            <div class="acu-rpg-scroll-text"><div class="acu-smart-marquee">${safeStr(time)}</div></div>
+                            <div class="acu-rpg-scroll-text"><div class="acu-smart-marquee">${time}</div></div>
                         </span>`;
                     }
                     html += `</div>`;
@@ -6047,12 +6470,13 @@ const isRowHighPriority = (idx) => {
                 else if (isRowNew) rowClass = 'acu-highlight-diff'; 
             }
 
-            // 计算有效列数，用于网格视图末行占满处理
-const validColIndices = row.map((_, i) => i).filter(i => i > 0 && i !== titleColIndex);
+            // 计算有效列数（自动过滤数据库 V2 的 sourceData.hiddenPhysicalColumns 隐藏物理列），用于网格视图末行占满处理
+const hiddenColIndices = tableData.hiddenColIndices || resolveSheetHiddenColIndices(tableData);
+const validColIndices = row.map((_, i) => i).filter(i => i > 0 && i !== titleColIndex && !hiddenColIndices.has(i));
 const isOddValidCount = validColIndices.length % 2 === 1;
 
 const cardBody = row.map((cell, cIdx) => {
-                if (cIdx <= 0 || cIdx === titleColIndex) return ''; 
+                if (cIdx <= 0 || cIdx === titleColIndex || hiddenColIndices.has(cIdx)) return ''; 
                 const isLastValidCol = cIdx === validColIndices[validColIndices.length - 1];
                 const spanFullRow = isLastValidCol && isOddValidCount;
                 const headerName = headers[cIdx - 1] || `属性${cIdx}`;
@@ -6087,8 +6511,12 @@ const cardBody = row.map((cell, cIdx) => {
                 // [修改] 定义临时去括号函数 (Visual Only) - 已移除去括号逻辑
                 const cleanVis = (s) => String(s).trim();
 
-                // 智能标签渲染：只有每段都≤6字符才用标签气泡
-                if (rawStr.length > 0 && splitRegex.test(rawStr) && !rawStr.includes('http')) {
+                // [升级] 混合算法召回「召回标签 / recall_tags」列专属结构化胶囊渲染
+                const recallPillsHtml = isRecallTagColumnHeader(headerName) ? renderRecallTagPills(rawStr, highlightMatch) : null;
+                if (recallPillsHtml) {
+                    contentHtml = recallPillsHtml;
+                } else if (rawStr.length > 0 && splitRegex.test(rawStr) && !rawStr.includes('http')) {
+                    // 智能标签渲染：只有每段都≤6字符才用标签气泡
                     const parts = rawStr.split(splitRegex).map(s => s.trim()).filter(s => s);
                     const allShort = parts.length > 1 && parts.every(p => p.length <= 6);
                     if (allShort) {
@@ -6533,59 +6961,66 @@ const cardBody = row.map((cell, cIdx) => {
         renderInterface(); 
     });
     
-    // [修改版] 刷新按钮 = 极速回档 (Instant Revert)
+    // [升级版] 刷新/回滚按钮 = 一键回滚本回合全部手动修改至 AI 初始基准 / 重新从后端同步
     $('body').off('click.acu_btn_refresh').on('click.acu_btn_refresh', '#acu-btn-refresh', async (e) => {
         e.stopPropagation();
-
-        // [修复] 关键漏网之鱼：如果是编辑布局模式，禁止触发刷新，只允许被拖拽
         if (isEditingOrder) return;
 
-        // 1. 安全锁：如果正在后台保存，禁止刷新，防止数据冲突
-        if (isSaving) {
-            AcuToast.warning('⏳ 正在后台同步数据，无法撤销，请稍后...');
+        if (isSaving || isBackendTableFilling()) {
+            AcuToast.warning('⏳ 数据库正在后台同步或填表中，请稍后...');
             return;
         }
 
-        const $btn = $(e.currentTarget);
-        const $icon = $btn.find('i');
+        // 1. 先清除任何已盖上但尚未确认删除的「待删除」红章
+        const pendingDels = getPendingDeletions();
+        const hadPendingDels = Object.keys(pendingDels).some(k => Array.isArray(pendingDels[k]) && pendingDels[k].length > 0);
+        savePendingDeletions({});
 
-        // 2. 【核心】彻底清除所有未保存状态 (瞬间丢弃脏数据)
-        // (1) 清空待删除记录
-        savePendingDeletions({}); 
-        
-        // (2) 清空内存缓存 -> 丢弃未保存的修改
-        cachedRawData = null; 
-        
-        // (3) 重置状态标记
+        const currentCtx = getCurrentContextFingerprint();
+        const hasValidBaseline = !!(roundBaselineMemory && roundBaselineMemory._contextId === currentCtx);
+        const currentData = cachedRawData || getTableData();
+        const hasDiffFromBaseline = hasValidBaseline && currentData && (computeFastDataHash(currentData) !== computeFastDataHash(roundBaselineMemory));
+
+        // 2. 如果本回合做过手动修改或删行，提供一键回滚至本回合 AI 初始基准
+        if (hasDiffFromBaseline) {
+            if (!confirm('【一键回滚本回合】\n检测到你在本回合手动修改或删除过表格内容。\n\n是否要将所有表格一键回滚至【本回合 AI 初始生成状态】？')) {
+                if (hadPendingDels) {
+                    renderInterface();
+                    AcuToast.info('已清除待删除标记');
+                }
+                return;
+            }
+            const restored = cloneTableData(roundBaselineMemory);
+            delete restored._contextId;
+            if (window.acuModifiedSet) window.acuModifiedSet.clear();
+            hasUnsavedChanges = false;
+            currentDiffMap.clear();
+            await UpdateController.runSilently(async () => {
+                await saveDataToDatabase(restored, true, false);
+            });
+            cachedRawData = cloneTableData(roundBaselineMemory);
+            $('.acu-edit-overlay, .acu-cell-menu, .acu-menu-backdrop').remove();
+            renderInterface();
+            AcuToast.success('🔄 已将所有表格回滚至本回合初始状态');
+            return;
+        }
+
+        // 3. 若本回合无差异，则执行强制从数据库重新拉取最新数据并刷新界面
+        cachedRawData = null;
         hasUnsavedChanges = false;
         currentDiffMap.clear();
         if (window.acuModifiedSet) window.acuModifiedSet.clear();
-
-        // (4) 重置保存按钮样式 (去掉呼吸灯)
-        const $saveBtn = $('#acu-btn-save-global');
-        $saveBtn.find('i').removeClass('acu-icon-breathe');
-        $saveBtn.attr('title', '保存所有修改').css('color', '');
-
-        // 3. 【极速优化】移除 300ms 延时，直接读取快照
-        // await new Promise(r => setTimeout(r, 300)); // <--- 删掉这行人为延时
-        
-        // 尝试优先读取本地快照（Last Snapshot），这样最快，不需要等后端API
-        const snapshot = loadSnapshot();
-        if (snapshot) {
-            cachedRawData = snapshot; // 强制回滚到快照
+        const fresh = getTableData(true);
+        if (fresh) {
+            roundBaselineMemory = cloneTableData(fresh);
+            roundBaselineMemory._contextId = currentCtx;
         }
-
-        // 4. 重新渲染界面
-        // 清理旧的样式标签，防止残留
-        $('.acu-edit-overlay, .acu-cell-menu, .acu-menu-backdrop').remove(); 
-        
-        // 立即重绘
-        renderInterface(); 
-        
-        AcuToast.success('已重置：未保存的修改已清除');
+        $('.acu-edit-overlay, .acu-cell-menu, .acu-menu-backdrop').remove();
+        renderInterface();
+        AcuToast.success(hadPendingDels ? '已清除待删除标记并刷新面板' : '🔄 已从数据库重新同步最新数据');
     });
 
-    // [修复] 手动更新按钮 — 死锁复活 + 弹窗预热
+    // [修复] 手动更新按钮 — 死锁复活 + 填表进行中防重入探测
     $('body').off('click.acu_btn_force_update').on('click.acu_btn_force_update', '#acu-btn-force-update', async (e) => {
         e.stopPropagation(); 
         if (isEditingOrder) return;
@@ -6593,6 +7028,10 @@ const cardBody = row.map((cell, cIdx) => {
         const api = core.getDB();
         if (!api || typeof api.manualUpdate !== 'function') {
             AcuToast.warning('⚠️ 后端脚本未提供 manualUpdate 接口，请确保同时也更新了最新的后端脚本');
+            return;
+        }
+        if (typeof api.isTableFillInProgress === 'function' && api.isTableFillInProgress()) {
+            AcuToast.info('⏳ 数据库当前已有填表任务正在后台运行中，请稍候...');
             return;
         }
 
@@ -6619,13 +7058,14 @@ const cardBody = row.map((cell, cIdx) => {
             console.warn('[ACU] 手动更新前置探测失败，继续按原流程执行:', probeErr);
         }
 
-        // [死锁修复步骤2] 定向更新（hasManualSelection=true）时，必须先 openSettings() 把旧弹窗弹出来。
-        // ⚠️ 这是承重逻辑，不能删：handleManualUpdate_ACU 内部调用 getManualSelectionFromUI_ACU()，
-        // 当 hasManualSelection=true 且弹窗选择器未挂载时，会用空数组覆盖清空用户的定向选择并直接中止。
-        // 全量更新（hasManualSelection=false）走不到该分支，无需预热弹窗。
+        // [死锁修复步骤2（V2 智能感知版）]
+        // 旧版 V1 数据库在定向更新（hasManualSelection=true）时依赖旧弹窗 DOM 勾选框，故需 openSettings() 预热；
+        // 但新版 V2 数据库（存在 getDBV2()）的 handleManualUpdate_ACU 直接从持久化 settings_ACU 读取 getSelectedManualTableKeys_ACU()，
+        // 且 V2 下 openSettings() 会直接弹开全屏 V2 工作台遮挡视线，因此仅在无 V2 API 的旧版数据库上执行预热。
         try {
+            const hasV2Surface = !!(core.getDBV2 && core.getDBV2());
             const selInfo = (typeof api.getManualSelectedTables === 'function') ? api.getManualSelectedTables() : null;
-            if (selInfo && selInfo.hasManualSelection === true && typeof api.openSettings === 'function') {
+            if (!hasV2Surface && selInfo && selInfo.hasManualSelection === true && typeof api.openSettings === 'function') {
                 await api.openSettings();
                 // 给旧弹窗 DOM/选择器 mount 留一点时间
                 await new Promise(r => setTimeout(r, 120));
@@ -6736,7 +7176,8 @@ const cardBody = row.map((cell, cIdx) => {
             setTimeout(() => $card.slideUp(200, () => $card.remove()), 200);
         });
         
-        // 3. 立即清理状态标记
+        // 3. 立即清理状态标记（先拍下暂存修改集快照供后台细粒度增量保存使用）
+        const stagedModifiedSnapshot = new Set(window.acuModifiedSet || []);
         if (window.acuModifiedSet) window.acuModifiedSet.clear();
         hasUnsavedChanges = false;
         
@@ -6748,8 +7189,11 @@ const cardBody = row.map((cell, cIdx) => {
         // ============================================================
         UpdateController.runSilently(async () => {
             try {
-                // 执行保存
-                await saveDataToDatabase(dataToSave, true, true);
+                // 执行保存（传入 batch_staged 上下文，优先走细粒度 updateRow / deleteRow 增量落盘）
+                await saveDataToDatabase(dataToSave, true, true, {
+                    type: 'batch_staged',
+                    modifiedSet: stagedModifiedSnapshot
+                });
                 
                 // 保存成功：恢复按钮状态
                 $icon.removeClass('fa-spinner fa-spin').addClass('fa-save');
@@ -6864,7 +7308,7 @@ const cardBody = row.map((cell, cIdx) => {
             }
         });
 
-        // 0. 标题栏快捷排序切换
+        // 0. 标题栏快捷排序切换（修复提示文案颠倒 Bug：acu_reverse_tables 为不倒序黑名单，移出=倒序，加入=正序）
         $('body').off('click.acu_sort_toggle').on('click.acu_sort_toggle', '.acu-sort-toggle-btn', function(e) {
             e.preventDefault(); e.stopPropagation();
             const tableName = $(this).data('table');
@@ -6872,10 +7316,10 @@ const cardBody = row.map((cell, cIdx) => {
             
             if (currentList.includes(tableName)) {
                 currentList = currentList.filter(n => n !== tableName);
-                AcuToast.success(`【${tableName}】已切换为：正序 (最早在前)`);
+                AcuToast.success(`【${tableName}】已切换为：倒序 (最新在前)`);
             } else {
                 currentList.push(tableName);
-                AcuToast.success(`【${tableName}】已切换为：倒序 (最新在前)`);
+                AcuToast.success(`【${tableName}】已切换为：正序 (最早在前)`);
             }
             Store.set('acu_reverse_tables', currentList);
             
@@ -7304,23 +7748,50 @@ const initSortable = () => {
         const tableDeletions = pendingDeletionsMap[tableKey] || [];
         const isPending = tableDeletions.includes(rowIdx);
 
-        // [新增] 检查单元格锁定状态
+        // [新增] 检查单元格与整列锁定状态
         const api = getCore().getDB();
-        let isLocked = false;
+        let isCellSelfLocked = false;
+        let isColLocked = false;
+        let isRowSelfLocked = false;
         if (api && api.getTableLockState) {
             const lockState = api.getTableLockState(tableKey);
             if (lockState) {
                 const r = rowIdx;
                 const c = colIdx - 1;
-                if (
-                    (lockState.cells && lockState.cells.includes(`${r}:${c}`)) ||
-                    (lockState.rows && lockState.rows.includes(r)) ||
-                    (lockState.cols && lockState.cols.includes(c))
-                ) {
-                    isLocked = true;
-                }
+                if (lockState.cells && lockState.cells.includes(`${r}:${c}`)) isCellSelfLocked = true;
+                if (lockState.cols && lockState.cols.includes(c)) isColLocked = true;
+                if (lockState.rows && lockState.rows.includes(r)) isRowSelfLocked = true;
             }
         }
+        const isLocked = isCellSelfLocked || isColLocked || isRowSelfLocked;
+
+        // [升级] 查找该单元格在本回合基准中的原始值（优先按 row_id 匹配行，防止删行后串行）
+        const resolveBaselineCellValue = () => {
+            const currentCtx = getCurrentContextFingerprint();
+            let restoreSource = (roundBaselineMemory && roundBaselineMemory._contextId === currentCtx)
+                ? roundBaselineMemory
+                : Store.get(STORAGE_KEY_ROUND_BASELINE);
+            if (!restoreSource || (restoreSource._contextId && restoreSource._contextId !== currentCtx)) {
+                restoreSource = loadSnapshot();
+            }
+            const baseRows = restoreSource?.[tableKey]?.content;
+            if (!Array.isArray(baseRows) || baseRows.length <= 1) return null;
+            const curRow = cachedRawData?.[tableKey]?.content?.[rowIdx + 1];
+            const curRowId = curRow && curRow[0] !== undefined && curRow[0] !== null ? String(curRow[0]).trim() : '';
+            if (curRowId) {
+                const matchedRow = baseRows.slice(1).find(r => Array.isArray(r) && String(r[0] ?? '').trim() === curRowId);
+                if (matchedRow && matchedRow[colIdx] !== undefined) return matchedRow[colIdx];
+            }
+            if (baseRows[rowIdx + 1] && baseRows[rowIdx + 1][colIdx] !== undefined) {
+                return baseRows[rowIdx + 1][colIdx];
+            }
+            return null;
+        };
+
+        const baselineCellValue = resolveBaselineCellValue();
+        const hasSavedDiffFromBaseline = !isModified && baselineCellValue !== null && String(baselineCellValue) !== String(content);
+        const canUndoCell = isModified || hasSavedDiffFromBaseline;
+        const currentHeaderLabel = cachedRawData?.[tableKey]?.content?.[0]?.[colIdx] || `列${colIdx}`;
 
         const menu = $(`
             <div class="acu-cell-menu acu-theme-${config.theme}">
@@ -7329,14 +7800,16 @@ const initSortable = () => {
                 <div class="acu-cell-menu-item" id="act-insert" style="color:#2980b9"><i class="fa-solid fa-plus"></i> ${config.layout === 'vertical' ? '在下方追加新行' : '在旁边追加新行'}</div>
                 <div class="acu-cell-menu-item" id="act-copy"><i class="fa-solid fa-copy"></i> 复制内容</div>
                 <div class="acu-cell-menu-item" id="act-send-to-input" style="color:#3498db"><i class="fa-solid fa-keyboard"></i> 输入至消息栏</div>
-                <div class="acu-cell-menu-item" id="act-lock" style="color:#f39c12; border-top:1px dashed var(--acu-border);"><i class="fa-solid ${isLocked ? 'fa-unlock' : 'fa-lock'}"></i> ${isLocked ? '解除锁定状态' : '锁定防篡改 (保护此格)'}</div>
+                <div class="acu-cell-menu-item" id="act-lock" style="color:#f39c12; border-top:1px dashed var(--acu-border);"><i class="fa-solid ${isCellSelfLocked ? 'fa-unlock' : 'fa-lock'}"></i> ${isCellSelfLocked ? '解除此格锁定' : '锁定此格 (防篡改)'}</div>
+                <div class="acu-cell-menu-item" id="act-lock-col" style="color:#d35400;"><i class="fa-solid ${isColLocked ? 'fa-unlock' : 'fa-table-columns'}"></i> ${isColLocked ? `解除整列锁定「${escapeHtml(currentHeaderLabel)}」` : `锁定整列「${escapeHtml(currentHeaderLabel)}」`}</div>
                 
-                ${isModified 
-                    ? `<div class="acu-cell-menu-item" id="act-undo" style="color:#e67e22; border-top:1px solid #eee;"><i class="fa-solid fa-undo"></i> 撤销本次修改</div>` 
+                ${canUndoCell 
+                    ? `<div class="acu-cell-menu-item" id="act-undo" style="color:#e67e22; border-top:1px solid var(--acu-border);"><i class="fa-solid fa-undo"></i> 撤回至本回合初始值</div>` 
                     : ''}
 
                 ${isPending 
-                    ? `<div class="acu-cell-menu-item" id="act-restore" style="color:#27ae60"><i class="fa-solid fa-undo"></i> 恢复整行</div>` 
+                    ? `<div class="acu-cell-menu-item" id="act-restore" style="color:#27ae60; border-top:1px dashed var(--acu-border);"><i class="fa-solid fa-undo"></i> 取消删除 (恢复整行)</div>
+                       <div class="acu-cell-menu-item" id="act-delete" style="color:#e74c3c; font-weight:bold;"><i class="fa-solid fa-trash-can"></i> ⚠️ 确认彻底删除整行</div>` 
                     : `<div class="acu-cell-menu-item" id="act-delete" style="color:#e74c3c"><i class="fa-solid fa-trash"></i> 删除整行</div>`
                 }
                 <div class="acu-cell-menu-item" id="act-close"><i class="fa-solid fa-times"></i> 关闭菜单</div>
@@ -7466,22 +7939,14 @@ const initSortable = () => {
             closeAll();
         });
 
-        // 撤销功能
-        menu.find('#act-undo').click(() => {
-            // [修改] 1. 尝试读取本回合的基准数据（这是AI刚生成的内容）
-            let restoreSource = Store.get(STORAGE_KEY_ROUND_BASELINE);
-            
-            // [修改] 2. 安全检查：如果没找到基准，或者换了聊天卡，就兜底用上一回合的快照
-            const currentCtx = getCurrentContextFingerprint();
-            if (!restoreSource || (restoreSource._contextId && restoreSource._contextId !== currentCtx)) {
-                restoreSource = loadSnapshot();
+        // 撤销功能（支持暂存模式撤销 + 即时自动保存/已保存后撤回至本回合初始值）
+        menu.find('#act-undo').click(async () => {
+            closeAll();
+            if (isLocked) {
+                AcuToast.warning('🔒 该位置已被物理锁定，请先解除锁定再撤回');
+                return;
             }
-
-            let originalValue = null;
-            // [修改] 3. 从选定的源（restoreSource）中获取原始值
-            if (restoreSource && restoreSource[tableKey]?.content[rowIdx + 1]) {
-                originalValue = restoreSource[tableKey].content[rowIdx + 1][colIdx];
-            }
+            const originalValue = resolveBaselineCellValue();
 
             if (originalValue !== null) {
                 if (!cachedRawData) cachedRawData = getTableData();
@@ -7489,7 +7954,6 @@ const initSortable = () => {
                     cachedRawData[tableKey].content[rowIdx + 1][colIdx] = originalValue;
                 }
 
-                
                 const $cell = $(cell);
                 $cell.attr('data-val', encodeURIComponent(originalValue));
                 $cell.data('val', encodeURIComponent(originalValue));
@@ -7504,9 +7968,13 @@ const initSortable = () => {
                     $displayTarget = $cell.find('.acu-full-value');
                 }
                 
+                const undoHeaderName = cachedRawData?.[tableKey]?.content?.[0]?.[colIdx] || '';
+                const undoRecallPills = isRecallTagColumnHeader(undoHeaderName) ? renderRecallTagPills(originalValue, escapeHtml) : null;
                 const badgeStyle = getBadgeStyle(originalValue);
-                if (badgeStyle && !$cell.hasClass('acu-editable-title')) {
-                     $displayTarget.html(`<span class="acu-badge ${badgeStyle}">${originalValue}</span>`);
+                if (undoRecallPills && !$cell.hasClass('acu-editable-title')) {
+                     $displayTarget.html(undoRecallPills);
+                } else if (badgeStyle && !$cell.hasClass('acu-editable-title')) {
+                     $displayTarget.html(`<span class="acu-badge ${badgeStyle}">${escapeHtml(originalValue)}</span>`);
                 } else {
                      $displayTarget.text(originalValue);
                 }
@@ -7515,11 +7983,23 @@ const initSortable = () => {
                 $displayTarget.removeClass('acu-highlight-manual acu-highlight-diff');
                 if ($cell.hasClass('acu-editable-title')) $cell.removeClass('acu-highlight-manual acu-highlight-diff');
                 
+                const wasStagedModified = window.acuModifiedSet.has(cellId);
                 window.acuModifiedSet.delete(cellId);
 
+                // 同步调用细粒度 updateCell 撤回后端数据至本回合初始值
+                if (cachedRawData) {
+                    const _undoCtx = {
+                        type: 'cell_edit',
+                        tableKey: tableKey,
+                        tableName: (cachedRawData[tableKey]?.name) || tableKey,
+                        rowIndex: rowIdx,
+                        colIndex: colIdx,
+                        newValue: originalValue
+                    };
+                    await saveDataToDatabase(cachedRawData, true, false, _undoCtx);
+                }
+
                 // --- 【完美修复】重新生成一次最新的差异字典，彻底消除幽灵高亮 ---
-                // 因为我们在上面刚把 originalValue 塞回了 cachedRawData，
-                // 此时立刻重算一次 Diff，就能洗掉刚才由于“整体编辑”污染的假差异，拿到最准确的 AI 状态。
                 if (cachedRawData) {
                     currentDiffMap = generateDiffMap(cachedRawData);
                 }
@@ -7539,10 +8019,8 @@ const initSortable = () => {
                     $displayTarget.addClass('acu-highlight-diff');
                     if ($cell.hasClass('acu-editable-title')) $cell.addClass('acu-highlight-diff');
                 }
-                // ------------------------------------------------------------------------
                 
                 if (window.acuModifiedSet.size === 0) {
-                    // [修复] 撤销编辑时，还需要检查是否还有待删除的行
                     const newDels = getPendingDeletions();
                     let hasAnyDels = false;
                     for (let k in newDels) { if (newDels[k] && newDels[k].length > 0) hasAnyDels = true; }
@@ -7557,73 +8035,88 @@ const initSortable = () => {
             } else {
                 AcuToast.warning('无法找到原始数据，撤销失败');
             }
-            closeAll();
         });
         
-        // [优化] 删除逻辑 (修复参数错误并增强兜底)
+        // [升级] 防手滑两段式删除逻辑：
+        // 第 1 次点击“删除整行”：先给卡片盖上红色“待删除”印章 (.pending-deletion)，允许随时点“取消删除”反悔；
+        // 第 2 次在已盖章卡片上点击“⚠️ 确认彻底删除整行”：立即滑出消失并调用后端 deleteRow 物理删除。
         menu.find('#act-delete').click(async () => {
             closeAll();
 
-            let actOrd = Store.get(STORAGE_KEY_ACTION_ORDER);
-            if (!actOrd || !Array.isArray(actOrd)) actOrd = DEFAULT_ACTION_ORDER;
-            const isInstantMode = !actOrd.includes('acu-btn-save-global');
+            // 物理锁前置拦截：若该行或行内任一单元格被物理锁定，拒绝删除
+            const delLockCheck = checkTableLockConflict(tableKey, rowIdx, null, 'delete');
+            if (delLockCheck.locked) {
+                AcuToast.warning(delLockCheck.reason);
+                return;
+            }
 
-            if (isInstantMode) {
-                // --- 视觉优化：前端直接移除 DOM ---
-                const $card = $(cell).closest('.acu-data-card');
-                $card.css('transition', 'all 0.2s ease').css('opacity', '0').css('transform', 'scale(0.9)');
-                setTimeout(() => $card.slideUp(200, () => $card.remove()), 200);
-                
-                const api = getCore().getDB();
-                if (!cachedRawData) cachedRawData = getTableData() || loadSnapshot();
-                
-                try {
-                    let apiSuccess = false;
-                    if (api && api.deleteRow) {
-                        const _tname = (cachedRawData?.[tableKey]?.name) || tableKey;
-                        // content 索引需 +1；skipNotify 抑制回调回音（前端已做乐观 DOM 移除，失败回退路径自带有护盾）
-                        apiSuccess = await api.deleteRow({ tableName: _tname, rowIndex: rowIdx + 1, skipNotify: true });
-                        if (apiSuccess) {
-                            AcuToast.success('已彻底删除');
-                            // 同步本地缓存防穿帮
-                            if (cachedRawData && cachedRawData[tableKey]?.content) {
-                                cachedRawData[tableKey].content.splice(rowIdx + 1, 1);
-                                saveSnapshot(cachedRawData);
-                            }
-                        }
-                    }
-                    
-                    // 如果后端 API 失败或不存在，使用全量覆盖兜底，保证 100% 成功
-                    if (!apiSuccess) {
-                        if (cachedRawData && cachedRawData[tableKey]?.content) {
-                            cachedRawData[tableKey].content.splice(rowIdx + 1, 1);
-                            saveSnapshot(cachedRawData);
-                            const _delCtx = {
-                                type: 'row_delete',
-                                tableName: (cachedRawData[tableKey]?.name) || tableKey,
-                                rowIndex: rowIdx
-                            };
-                            await saveDataToDatabase(cachedRawData, true, true, _delCtx); 
-                            AcuToast.success('已彻底删除 (同步完成)');
-                        }
-                    }
-                } catch (err) {
-                    console.error('[ACU] 删除失败', err);
-                    AcuToast.error('删除同步失败，请检查网络或控制台');
-                }
-            } else {
-                // --- 默认模式 (手动保存，保持原有标记逻辑) ---
+            if (!isPending) {
+                // 第一段：盖上红色“待删除”印章，防止手滑误删直接丢失整行
                 const dels = getPendingDeletions();
                 if (!dels[tableKey]) dels[tableKey] = [];
                 if (!dels[tableKey].includes(rowIdx)) {
                     dels[tableKey].push(rowIdx);
                     savePendingDeletions(dels);
                 }
-                
                 $(cell).closest('.acu-data-card').addClass('pending-deletion');
-                hasUnsavedChanges = true; // 将删除动作正式注册为未保存状态
-                updateSaveButtonState();
-                AcuToast.info('已标记删除 (请点击保存)');
+                AcuToast.info('⚠️ 已标记【待删除】，再次点开菜单选【确认彻底删除】即可生效（或选【取消删除】恢复）');
+                return;
+            }
+
+            // 第二段（isPending === true）：用户已二次确认，清理该行的待删除标记并立即物理删除
+            const dels = getPendingDeletions();
+            if (dels[tableKey]) {
+                // 删除该行后，原本排在 rowIdx 之后的待删除行号需要 -1 对齐
+                dels[tableKey] = dels[tableKey]
+                    .filter(i => i !== rowIdx)
+                    .map(i => (i > rowIdx ? i - 1 : i));
+                if (dels[tableKey].length === 0) delete dels[tableKey];
+                savePendingDeletions(dels);
+            }
+
+            const $card = $(cell).closest('.acu-data-card');
+            $card.css('transition', 'all 0.2s ease').css('opacity', '0').css('transform', 'scale(0.9)');
+            setTimeout(() => $card.slideUp(200, () => $card.remove()), 200);
+            
+            const api = getCore().getDB();
+            if (!cachedRawData) cachedRawData = getTableData() || loadSnapshot();
+            
+            try {
+                let apiSuccess = false;
+                if (api && api.deleteRow) {
+                    const _tname = (cachedRawData?.[tableKey]?.name) || tableKey;
+                    apiSuccess = await api.deleteRow({
+                        tableName: _tname,
+                        rowIndex: rowIdx + 1,
+                        skipNotify: true,
+                        awaitFrontendReadback: false
+                    });
+                    if (apiSuccess) {
+                        AcuToast.success('🗑️ 已彻底删除该行');
+                        if (cachedRawData && cachedRawData[tableKey]?.content) {
+                            cachedRawData[tableKey].content.splice(rowIdx + 1, 1);
+                            saveSnapshot(cachedRawData);
+                        }
+                    }
+                }
+                
+                if (!apiSuccess) {
+                    if (cachedRawData && cachedRawData[tableKey]?.content) {
+                        cachedRawData[tableKey].content.splice(rowIdx + 1, 1);
+                        saveSnapshot(cachedRawData);
+                        const _delCtx = {
+                            type: 'row_delete',
+                            tableKey: tableKey,
+                            tableName: (cachedRawData[tableKey]?.name) || tableKey,
+                            rowIndex: rowIdx
+                        };
+                        await saveDataToDatabase(cachedRawData, true, false, _delCtx); 
+                        AcuToast.success('🗑️ 已彻底删除 (同步完成)');
+                    }
+                }
+            } catch (err) {
+                console.error('[ACU] 删除失败', err);
+                AcuToast.error('删除同步失败，请检查网络或控制台');
             }
         });
         
@@ -7650,21 +8143,21 @@ const initSortable = () => {
             closeAll();
         });
         
-        // [新增] 锁定/解锁逻辑
+        // [新增] 锁定/解锁单格逻辑
         menu.find('#act-lock').click(() => {
             closeAll();
             if (api && api.toggleTableCellLock) {
                 // 触发 API 锁定/解锁
                 const success = api.toggleTableCellLock(tableKey, rowIdx, colIdx - 1);
                 if (success !== false) {
-                    AcuToast.success(isLocked ? '🔓 已解除锁定，AI 现可修改此格' : '🔒 已物理锁定，彻底免疫 AI 篡改');
+                    AcuToast.success(isCellSelfLocked ? '🔓 已解除此格锁定，AI 现可修改此格' : '🔒 已物理锁定此格，彻底免疫 AI 篡改');
                     
                     const $targetCell = $(cell);
                     const $displayTarget = $targetCell.hasClass('acu-editable-title') ? $targetCell : $targetCell.find('.acu-card-value');
-                    
-                    if (isLocked) {
+                    const stillLockedByRowOrCol = isRowSelfLocked || isColLocked;
+                    if (isCellSelfLocked && !stillLockedByRowOrCol) {
                         $displayTarget.find('.fa-lock').remove();
-                    } else {
+                    } else if (!isCellSelfLocked) {
                         if ($displayTarget.find('.fa-lock').length === 0) {
                             $displayTarget.append(' <i class="fa-solid fa-lock" style="color:#f39c12; margin-left:4px; opacity:0.9; font-size:11px;" title="该单元格已被物理锁定，免疫AI篡改"></i>');
                         }
@@ -7675,14 +8168,23 @@ const initSortable = () => {
             }
         });
 
-        // [极速优化版] 插入新行功能 (修复参数错误并增强兜底)
+        // [新增] 锁定/解锁整列逻辑（打通数据库后端 toggleTableColLock 接口）
+        menu.find('#act-lock-col').click(() => {
+            closeAll();
+            if (api && api.toggleTableColLock) {
+                const success = api.toggleTableColLock(tableKey, colIdx - 1);
+                if (success !== false) {
+                    AcuToast.success(isColLocked ? `🔓 已解除整列锁定「${currentHeaderLabel}」` : `🔒 已物理锁定整列「${currentHeaderLabel}」，免疫 AI 篡改`);
+                    renderInterface();
+                }
+            } else {
+                AcuToast.warning('后端脚本版本过低，请升级数据库');
+            }
+        });
+
+        // [极速优化版] 插入新行功能 (全员即时自动保存 + 适配 SQLite 强校验 DDL 初始值生成 + 单行表保护)
         menu.find('#act-insert').click(async () => {
             closeAll();
-            
-            let actOrd = Store.get(STORAGE_KEY_ACTION_ORDER);
-            if (!actOrd || !Array.isArray(actOrd)) actOrd = DEFAULT_ACTION_ORDER;
-            const isInstantMode = !actOrd.includes('acu-btn-save-global');
-            
             const api = getCore().getDB();
             
             // 无论如何，先准备好本地数据结构
@@ -7692,64 +8194,43 @@ const initSortable = () => {
                 return;
             }
 
-            if (isInstantMode) {
-                AcuToast.info('正在请求插入新行...');
-                try {
-                    // --- A. 即时模式：尝试优先使用后端 API (修复：tableName 改为 tableKey) ---
-                    if (api && api.insertRow) {
-                        const _tname = (cachedRawData?.[tableKey]?.name) || tableKey;
-                        // skipNotify：成功后由下方 exportTableAsJson 手动拉取最新数据，抑制回调回音
-                        const newRowIndex = await api.insertRow({ tableName: _tname, data: {}, skipNotify: true });
-                        if (newRowIndex !== -1) {
-                            AcuToast.success('已追加新行至表尾');
-                            // [适配] 新版后端 exportTableAsJson 返回内部活引用，必须深拷贝隔离
-                            cachedRawData = cloneTableData(api.exportTableAsJson()); // 强制拉取最新数据
-                            renderInterface();
-                            setTimeout(() => {
-                                const $panel = $('.acu-panel-content');
-                                if($panel.length) $panel.scrollTop($panel[0].scrollHeight);
-                            }, 150);
-                            return; // 成功则直接退出
-                        }
+            const sheet = cachedRawData[tableKey];
+            const initRowSpec = buildValidInitialRowForSheet(sheet);
+            if (initRowSpec.blockedSingleRow) {
+                AcuToast.warning(`⚠️ [${sheet.name || tableKey}] 为单行全局状态表（仅限1行），不可追加新行`);
+                return;
+            }
+
+            AcuToast.info('正在追加新行...');
+            try {
+                // --- A. 优先使用后端 insertRow API，传入符合 DDL NOT NULL/CHECK/UNIQUE 约束的初始值对象 ---
+                if (api && api.insertRow) {
+                    const _tname = (cachedRawData?.[tableKey]?.name) || tableKey;
+                    const newRowIndex = await api.insertRow({
+                        tableName: _tname,
+                        data: initRowSpec.dataObj,
+                        skipNotify: true,
+                        awaitFrontendReadback: false
+                    });
+                    if (newRowIndex !== -1) {
+                        AcuToast.success('已追加新行至表尾');
+                        cachedRawData = cloneTableData(api.exportTableAsJson());
+                        saveSnapshot(cachedRawData);
+                        renderInterface();
+                        setTimeout(() => {
+                            const $panel = $('.acu-panel-content');
+                            if($panel.length) $panel.scrollTop($panel[0].scrollHeight);
+                        }, 150);
+                        return;
                     }
-                    
-                    // --- B. 兜底模式：如果 API 失败或不存在，直接改写本地 JSON 并全量推给后端 ---
-                    const sheet = cachedRawData[tableKey];
-                    const colCount = sheet.content[0] ? sheet.content[0].length : 2;
-                    const newRow = new Array(colCount).fill('');
-                    if (colCount > 0) newRow[0] = String(sheet.content.length); 
-                    sheet.content.splice(rowIdx + 2, 0, newRow);
-                    
-                    await saveDataToDatabase(cachedRawData, false, true);
-                    AcuToast.success('已追加新行 (同步完成)');
-                    
-                    renderInterface(); 
-                    setTimeout(() => {
-                        const $panel = $('.acu-panel-content');
-                        if($panel.length && $panel[0].scrollHeight > $panel.height()) {
-                             $panel.scrollTop($panel.scrollTop() + 10); 
-                        }
-                    }, 100);
-
-                } catch (err) {
-                    console.error('[ACU] 插入失败:', err);
-                    AcuToast.error('插入失败');
                 }
-            } else {
-                // --- C. 暂存模式：维持原有的本地插行预览逻辑 ---
-                const sheet = cachedRawData[tableKey];
-                const colCount = sheet.content[0] ? sheet.content[0].length : 2;
-                const newRow = new Array(colCount).fill('');
-                if (colCount > 0) newRow[0] = String(sheet.content.length); 
-
-                // --- 🚀 新增隐式标记：将手动插入状态绑定在数组对象上 ---
-                newRow._isManualInsert = true;
-
+                
+                // --- B. 兜底模式：如果 API 失败或不存在，使用合法占位行改写本地 JSON 并全量推给后端 ---
+                const newRow = [...initRowSpec.rowArray];
                 sheet.content.splice(rowIdx + 2, 0, newRow);
-
-                hasUnsavedChanges = true;
-                updateSaveButtonState();
-                AcuToast.info('已暂存新行，请最后统一点击保存');
+                
+                await saveDataToDatabase(cachedRawData, false, false);
+                AcuToast.success('已追加新行 (同步完成)');
                 
                 renderInterface(); 
                 setTimeout(() => {
@@ -7758,15 +8239,26 @@ const initSortable = () => {
                          $panel.scrollTop($panel.scrollTop() + 10); 
                     }
                 }, 100);
+
+            } catch (err) {
+                console.error('[ACU] 插入失败:', err);
+                AcuToast.error('插入失败');
             }
         });
 
 
-        // [极速优化版] 整体编辑 -> 内联卡片编辑 (无弹窗，原地变表单)
+        // [极速优化版] 整体编辑 -> 内联卡片编辑 (支持行锁/列锁/单元格锁保护)
         menu.find('#act-edit-card').click(() => {
             closeAll();
             const $card = $(cell).closest('.acu-data-card');
             if ($card.hasClass('acu-inline-editing-row')) return;
+
+            // [新增] 整行物理锁拦截
+            const rowLockCheck = checkTableLockConflict(tableKey, rowIdx, null, 'row_edit');
+            if (rowLockCheck.locked) {
+                AcuToast.warning(rowLockCheck.reason);
+                return;
+            }
             
             const rawData = cachedRawData || getTableData();
             if (!rawData || !rawData[tableKey]) return;
@@ -7781,8 +8273,11 @@ const initSortable = () => {
 
             const originalHtmlMap = new Map();
             
-            // 辅助函数：将单元格转换为自适应高度的 textarea
+            // 辅助函数：将未锁定的单元格转换为自适应高度的 textarea（已锁定的单元格保持原样跳过）
             const convertToInput = ($target, colIndex, isTitle = false) => {
+                if (checkTableLockConflict(tableKey, rowIdx, colIndex, 'cell').locked) {
+                    return; // 已物理锁定的列/单元格不转为输入框，防止触发后端整行拒绝
+                }
                 originalHtmlMap.set($target[0], $target.html());
                 const val = currentRow[colIndex] || '';
                 const align = isTitle ? 'center' : 'left';
@@ -7884,6 +8379,8 @@ const initSortable = () => {
                             $cellDiv.attr('data-val', encodeURIComponent(newVal)).data('val', encodeURIComponent(newVal));
 
                             const isTitle = $targetParent.hasClass('acu-editable-title');
+                            const colHeaderName = headers[colIdx] || '';
+                            const recallPills = (!isTitle && isRecallTagColumnHeader(colHeaderName)) ? renderRecallTagPills(newVal, escapeHtml) : null;
                             const badgeStyle = getBadgeStyle(newVal);
                             
                             // 细节保护：如果这行被物理锁定了，原标题里会有个 🔒 小图标，我们要把它提取出来拼回去
@@ -7892,7 +8389,9 @@ const initSortable = () => {
                             const lockIconHtml = lockMatch ? ' ' + lockMatch[0] : '';
                             
                             // 瞬间渲染文字和气泡
-                            if (badgeStyle && !isTitle) {
+                            if (recallPills) {
+                                $targetParent.html(`${recallPills}${lockIconHtml}`);
+                            } else if (badgeStyle && !isTitle) {
                                 $targetParent.html(`<span class="acu-badge ${badgeStyle}">${escapeHtml(newVal)}</span>${lockIconHtml}`);
                             } else {
                                 $targetParent.html(`${escapeHtml(newVal)}${lockIconHtml}`);
@@ -7905,10 +8404,9 @@ const initSortable = () => {
                             }
                         });
                     } else {
-                        // 无修改，还原被 textarea 吃掉的原有 HTML
-                        $card.find('.acu-editable-title').html(originalHtmlMap.get($card.find('.acu-editable-title')[0]));
-                        $card.find('.acu-card-value').each(function() {
-                            $(this).html(originalHtmlMap.get(this));
+                        // 无修改，仅还原被转为 textarea 的那些单元格的原有 HTML
+                        originalHtmlMap.forEach((origHtml, domNode) => {
+                            $(domNode).html(origHtml);
                         });
                     }
 
@@ -7916,42 +8414,29 @@ const initSortable = () => {
                     $card.removeClass('acu-inline-editing-row').css({'box-shadow': '', 'transform': '', 'z-index': ''});
 
                     if (hasChanges) {
-                        let actOrd = Store.get(STORAGE_KEY_ACTION_ORDER);
-                        if (!actOrd || !Array.isArray(actOrd)) actOrd = DEFAULT_ACTION_ORDER;
-                        const isInstantMode = !actOrd.includes('acu-btn-save-global');
-
-                                                if (isInstantMode) {
-                            // 直接提示成功，移除变暗加载动画，给予用户"瞬间完成"的极致错觉
-                            AcuToast.success('已自动保存');
-                            
-                            // 扔进宏任务队列，留出 250ms 让卡片动画从从容容地播完
-                            const _rowEditCtx = (Object.keys(updateData).length > 0) ? {
-                                type: 'row_edit',
-                                tableName: (cachedRawData[tableKey]?.name) || tableKey,
-                                rowIndex: rowIdx,
-                                updateObj: updateData
-                            } : null;
-                            setTimeout(async () => {
-                                try {
-                                    // 存数据库，并且明确告诉它：不要重绘！不要重绘！
-                                    await saveDataToDatabase(cachedRawData, true, true, _rowEditCtx);
-                                } catch(e) {
-                                    AcuToast.error('保存失败，请检查网络');
-                                }
-                            }, 250); 
-                        } else {
-                            if (!window.acuModifiedSet) window.acuModifiedSet = new Set();
-                            Object.keys(updateData).forEach(colName => {
-                                const cIdx = headers.indexOf(colName);
-                                window.acuModifiedSet.add(`${tableKey}-${rowIdx}-${cIdx}`);
-                            });
-                            hasUnsavedChanges = true;
-                            updateSaveButtonState();
-                            AcuToast.success('修改已暂存');
-                        }
+                        // 全员即时自动保存 + 记录手动修改集保留橙色高亮（提示用户可随时单格撤回）
+                        if (!window.acuModifiedSet) window.acuModifiedSet = new Set();
+                        Object.keys(updateData).forEach(colName => {
+                            const cIdx = headers.indexOf(colName);
+                            if (cIdx !== -1) window.acuModifiedSet.add(`${tableKey}-${rowIdx}-${cIdx}`);
+                        });
+                        AcuToast.success('已自动保存');
                         
-                        // ❌ 【绝杀】这里砍掉了之前那句 renderInterface()！
-                        // 既然前端 DOM 已经自己改好了，就彻底不需要推翻重建整个大面板了。这就是性能飞升的秘密。
+                        // 扔进宏任务队列，留出 250ms 让卡片动画从从容容地播完
+                        const _rowEditCtx = (Object.keys(updateData).length > 0) ? {
+                            type: 'row_edit',
+                            tableKey: tableKey,
+                            tableName: (cachedRawData[tableKey]?.name) || tableKey,
+                            rowIndex: rowIdx,
+                            updateObj: updateData
+                        } : null;
+                        setTimeout(async () => {
+                            try {
+                                await saveDataToDatabase(cachedRawData, true, false, _rowEditCtx);
+                            } catch(e) {
+                                AcuToast.error('保存失败，请检查网络');
+                            }
+                        }, 250);
                     }
                 }, 10);
             };
@@ -7960,9 +8445,14 @@ const initSortable = () => {
             $card.on('focusout.acu_row_edit', closeRowEdit);
         });
 
-// [恢复弹窗版] 单格编辑逻辑 (适合长文本精雕细琢)
+// [恢复弹窗版] 单格编辑逻辑 (增加物理锁前置拦截 + 全员即时自动保存 + 保留橙色手动修改高亮)
         menu.find('#act-edit').click(() => { 
             closeAll();
+            const cellLockCheck = checkTableLockConflict(tableKey, rowIdx, colIdx, 'cell');
+            if (cellLockCheck.locked) {
+                AcuToast.warning(cellLockCheck.reason);
+                return;
+            }
             showEditDialog(content, async (newVal) => { 
                 if (content === newVal) return;
                 
@@ -7974,8 +8464,12 @@ const initSortable = () => {
                 else if ($cell.hasClass('acu-grid-item')) $displayTarget = $cell.find('.acu-grid-value');
                 else if ($cell.hasClass('acu-editable-title')) $displayTarget = $cell;
 
+                const headerName = cachedRawData?.[tableKey]?.content?.[0]?.[colIdx] || '';
+                const recallPills = isRecallTagColumnHeader(headerName) ? renderRecallTagPills(newVal, escapeHtml) : null;
                 const badgeStyle = getBadgeStyle(newVal);
-                if (badgeStyle && !$cell.hasClass('acu-editable-title')) {
+                if (recallPills && !$cell.hasClass('acu-editable-title')) {
+                     $displayTarget.html(recallPills);
+                } else if (badgeStyle && !$cell.hasClass('acu-editable-title')) {
                      $displayTarget.html(`<span class="acu-badge ${badgeStyle}">${escapeHtml(newVal)}</span>`);
                 } else {
                      $displayTarget.text(newVal);
@@ -7996,37 +8490,27 @@ const initSortable = () => {
                     cachedRawData[tableKey].content[rowIdx + 1][colIdx] = newVal;
                 }
 
-                let actOrd = Store.get(STORAGE_KEY_ACTION_ORDER);
-                if (!actOrd || !Array.isArray(actOrd)) actOrd = DEFAULT_ACTION_ORDER;
-                const isInstantMode = !actOrd.includes('acu-btn-save-global');
-
-                if (isInstantMode) {
-                    $displayTarget.removeClass('acu-highlight-manual acu-highlight-diff');
-                    if ($cell.hasClass('acu-editable-title')) $cell.removeClass('acu-highlight-manual acu-highlight-diff');
-                    
-                    // 优先走细粒度 updateCell API，失败回退全量覆盖
-                    const _cellEditCtx = {
-                        type: 'cell_edit',
-                        tableName: (cachedRawData[tableKey]?.name) || tableKey,
-                        rowIndex: rowIdx,
-                        colIndex: colIdx,
-                        newValue: newVal
-                    };
-                    try {
-                        await saveDataToDatabase(cachedRawData, true, true, _cellEditCtx);
-                        AcuToast.success('已极速保存');
-                    } catch(e) {
-                        AcuToast.error('保存失败');
-                    }
-                } else {
+                // 保留橙色手动修改高亮，提示用户该格在本回合被手动修改过、可随时撤回
+                if (config.highlightNew) {
                     $displayTarget.removeClass('acu-highlight-diff').addClass('acu-highlight-manual');
                     if ($cell.hasClass('acu-editable-title')) $cell.removeClass('acu-highlight-diff').addClass('acu-highlight-manual');
+                }
+                if (!window.acuModifiedSet) window.acuModifiedSet = new Set();
+                window.acuModifiedSet.add(cellId);
 
-                    if (!window.acuModifiedSet) window.acuModifiedSet = new Set();
-                    window.acuModifiedSet.add(cellId);
-                    hasUnsavedChanges = true;
-                    updateSaveButtonState();
-                    AcuToast.info('修改已暂存，请点击保存');
+                const _cellEditCtx = {
+                    type: 'cell_edit',
+                    tableKey: tableKey,
+                    tableName: (cachedRawData[tableKey]?.name) || tableKey,
+                    rowIndex: rowIdx,
+                    colIndex: colIdx,
+                    newValue: newVal
+                };
+                try {
+                    await saveDataToDatabase(cachedRawData, true, false, _cellEditCtx);
+                    AcuToast.success('已自动保存');
+                } catch(e) {
+                    AcuToast.error('保存失败');
                 }
             });
         });
@@ -8661,6 +9145,12 @@ const initSortable = () => {
 
             const tableKey = $btn.data('key');
             const rowIdx = parseInt($btn.data('row'), 10);
+            const bagLockCheck = checkTableLockConflict(tableKey, rowIdx, null, 'delete');
+            if (bagLockCheck.locked) {
+                $btn.css('color', 'var(--acu-text-sub)');
+                AcuToast.warning(bagLockCheck.reason);
+                return;
+            }
             const api = getCore().getDB();
             
             // 视觉反馈：UI 层面让卡片瞬间滑出消失，无需等待后端，手感极佳
@@ -8670,42 +9160,48 @@ const initSortable = () => {
 
             try {
                 let apiSuccess = false;
-                // 优先尝试使用细粒度的行删除 API（content 索引 +1；skipNotify 抑制回调回音）
+                // 优先尝试使用细粒度的行删除 API（content 索引 +1；skipNotify + awaitFrontendReadback: false 抑制回调回音与 800ms 等待）
                 if (api && api.deleteRow) {
                         const _tname = (cachedRawData && cachedRawData[tableKey]?.name) || tableKey;
-                        apiSuccess = await api.deleteRow({ tableName: _tname, rowIndex: rowIdx + 1, skipNotify: true });
-                    if (apiSuccess) {
-                        AcuToast.success('已彻底删除：' + itemName);
+                        apiSuccess = await api.deleteRow({
+                            tableName: _tname,
+                            rowIndex: rowIdx + 1,
+                            skipNotify: true,
+                            awaitFrontendReadback: false
+rowIndex});
+                    如果 (API 成功) {
+                        AcuToast.成功(已彻底删除： + item_name);
                         // 同步本地数据快照防穿帮
-                        if (cachedRawData && cachedRawData[tableKey]?.content) {
-                            cachedRawData[tableKey].content.splice(rowIdx + 1, 1);
+                        if (cachedRawData && 缓存原始数据[表键]?.内容) {
+                            缓存原始数据[表键].内容.splice(rowIdx + 1, 1);
                             saveSnapshot(cachedRawData);
                         }
                     }
                 }
                 
-                // 兜底方案：如果后端 API 不存在或失效，直接修改本地 JSON 并全局覆盖保存
-                if (!apiSuccess) {
-                    if (!cachedRawData) cachedRawData = getTableData() || loadSnapshot();
-                    if (cachedRawData && cachedRawData[tableKey]?.content) {
-                        cachedRawData[tableKey].content.splice(rowIdx + 1, 1);
+                兜底方案：如果后端 API 不存在或失效，直接修改本地 JSON 并全局覆盖保存
+                如果 (!apiSuccess) {
+                    如果 (!cachedRawData) 缓存原始数据 = 获取表数据() || 加载快照();
+                    如果 (缓存原始数据 && 缓存原始数据[表键]?.内容) {
+                        缓存原始数据[表键].内容.splice(rowIdx + 1, 1);
                         saveSnapshot(cachedRawData);
                         const _bagDelCtx = {
                             type: 'row_delete',
-                            tableName: (cachedRawData[tableKey]?.name) || tableKey,
-                            rowIndex: rowIdx
+                            tableKey: tableKey,
+                            tableName: (缓存原始数据[表键]?.名称) || 表键,
+                            行索引: rowIdx
                         };
-                        await saveDataToDatabase(cachedRawData, true, true, _bagDelCtx);
-                        AcuToast.success('已删除物品 (全量同步完成)');
+                        await将数据保存到数据库init缓存原始数据, true, true, _bagDelCtx);
+                        AcuToast.成功(已删除物品（全量同步完成）);
                     }
                 }
-            } catch (err) {
-                console.error('[ACU] 删除物品失败', err);
-                AcuToast.error('删除同步失败，请检查网络或控制台');
+            } 捕获 (错误) {
+                控制台.错误(物品删除失败, err);
+                AcuToast.错误(删除同步失败，请检查网络或控制台);
             }
         });
     };
 
     const { $ } = getCore();
-    if ($) $(document).ready(init); else window.addEventListener('load', init);
+    如果 ($) $(文档).准备好(初始化); 否则 窗口.addEventListener('load', 初始化);
 })();
